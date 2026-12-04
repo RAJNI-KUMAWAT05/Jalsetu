@@ -1,0 +1,32 @@
+{
+  "name": "jalsetu-ai",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@12.3.4",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host 0.0.0.0"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "vite": "latest",
+    "react-router-dom": "latest",
+    "recharts": "latest",
+    "react-leaflet": "latest",
+    "leaflet": "latest",
+    "axios": "latest",
+    "lucide-react": "^1.16.0",
+    "react": "^19",
+    "react-dom": "^19"
+  },
+  "devDependencies": {
+    "typescript": "5.7.3",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/leaflet": "latest",
+    "@tailwindcss/vite": "latest",
+    "tailwindcss": "^4.3.3"
+  }
+}
