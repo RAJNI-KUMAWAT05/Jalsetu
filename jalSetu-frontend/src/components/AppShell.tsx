@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { Activity, ArrowDownUp, Bell, ChevronDown, ChevronRight, CircleHelp, ClipboardCheck, Coins, Droplets, Gauge, Layers3, Leaf, LogOut, Map, Menu, Recycle, Search, Settings2, ShieldCheck, Sparkles, Users, Waves, X } from 'lucide-react'
+import { Activity, ArrowDownUp, Bell, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardCheck, Coins, Droplets, Gauge, Layers3, Leaf, LogOut, Map, Menu, Recycle, Search, Settings2, ShieldCheck, Sparkles, Users, Waves, X } from 'lucide-react'
 import { authApi, clearAuth, getStoredUser, isLoggedIn, notificationApi } from '../api'
 
 type RoleLabel = 'Authority' | 'Citizen' | 'Field officer'
@@ -52,6 +52,12 @@ function initialsOf(name: string): string {
   return name.split(' ').filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || 'JS'
 }
 
+function notificationSeverity(type: string): 'success' | 'info' | 'warning' | 'error' {
+  if (['DEADLINE_REMINDER', 'HOTSPOT_ALERT', 'WATER_QUALITY_ALERT'].includes(type)) return 'warning'
+  if (['REPORT_SUBMITTED', 'REPORT_VERIFIED', 'ISSUE_RESOLVED', 'REWARD_CREDITED'].includes(type)) return 'success'
+  return 'info'
+}
+
 export function AppShell() {
   const storedUser = getStoredUser()
   const [role, setRole] = useState<RoleLabel>(storedUser ? mapApiRoleToLabel(storedUser.role) : 'Authority')
@@ -59,6 +65,8 @@ export function AppShell() {
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchInput, setSearchInput] = useState('')
   const [unreadCount, setUnreadCount] = useState(0)
+  const [toasts, setToasts] = useState<any[]>([])
+  const seenNotifications = useRef<Set<number> | null>(null)
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const section = pathname.split('/').filter(Boolean).at(-1) || 'app'
@@ -71,11 +79,29 @@ export function AppShell() {
       notificationApi.unreadCount().then((res) => {
         setUnreadCount(res.data?.data?.unreadCount ?? 0)
       }).catch(() => {})
+      notificationApi.list({ page: 0, size: 20 }).then((listRes) => {
+        const notifications = listRes.data?.data?.content
+        if (!Array.isArray(notifications)) return
+        if (seenNotifications.current === null) {
+          seenNotifications.current = new Set(notifications.map((n: any) => Number(n.id)))
+          return
+        }
+        const fresh = notifications.filter((n: any) => !seenNotifications.current?.has(Number(n.id)))
+        notifications.forEach((n: any) => seenNotifications.current?.add(Number(n.id)))
+        fresh.slice(0, 3).forEach((n: any) => {
+          const toast = { ...n, toastKey: `${n.id}-${Date.now()}` }
+          setToasts((current) => [toast, ...current].slice(0, 4))
+          if (notificationSeverity(String(n.type || '')) !== 'warning') window.setTimeout(() => setToasts((current) => current.filter((item) => item.toastKey !== toast.toastKey)), 7000)
+        })
+      }).catch(() => {})
     }
     refreshUnread()
-    const timer = window.setInterval(refreshUnread, 30_000)
-    return () => window.clearInterval(timer)
-  }, [pathname])
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') refreshUnread() }, 60_000)
+    const onVisibility = () => { if (document.visibilityState === 'visible') refreshUnread() }
+    window.addEventListener('focus', refreshUnread)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', refreshUnread); document.removeEventListener('visibilitychange', onVisibility) }
+  }, [])
 
   const displayName = storedUser?.fullName || 'JalSetu user'
   const displayInitials = initialsOf(displayName)
@@ -133,14 +159,20 @@ export function AppShell() {
       <aside className={`sidebar ${mobileOpen ? 'sidebar-open' : ''}`}>{nav}</aside>
       {mobileOpen && <button className="mobile-scrim" onClick={() => setMobileOpen(false)} aria-label="Close menu" />}
       <main className="main-panel">
+        {toasts.length > 0 && <div className="notification-toasts" aria-live="polite" aria-label="New notifications">
+          {toasts.map((toast) => <div className={`notification-toast notification-${notificationSeverity(String(toast.type || ''))}`} key={toast.toastKey}>
+            <CheckCircle2 size={19} /><button className="notification-toast-content" onClick={() => { setToasts((items) => items.filter((item) => item.toastKey !== toast.toastKey)); navigate('/app/notifications') }}><strong>{toast.title}</strong><span>{toast.message}</span><small>{new Date(toast.createdAt).toLocaleString()}</small></button>
+            <button className="notification-toast-dismiss" aria-label="Dismiss notification" onClick={() => setToasts((items) => items.filter((item) => item.toastKey !== toast.toastKey))}><X size={16} /></button>
+          </div>)}
+        </div>}
         <header className="topbar">
           <button className="mobile-menu" onClick={() => setMobileOpen(true)} aria-label="Open menu"><Menu size={20} /></button>
           <div className="breadcrumbs"><span>Workspace</span><ChevronRight size={14} /><strong>{title}</strong></div>
           <div className="top-actions">
             <div className="freshness"><span className="pulse-dot" />{role}</div>
             <button className="icon-button search-toggle" onClick={() => setSearchOpen(!searchOpen)} aria-label="Search"><Search size={18} /></button>
-            <button className="icon-button notification-button" onClick={() => navigate('/app/notifications')} aria-label="Notifications">
-              <Bell size={18} />{unreadCount > 0 && <i />}
+            <button className="icon-button notification-button" onClick={() => navigate('/app/notifications')} aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ''}`}>
+              <Bell size={18} />{unreadCount > 0 && <i className="notification-count">{unreadCount > 99 ? '99+' : unreadCount}</i>}
             </button>
             <div className="role-wrap">
               <div className="role-button" title="Authenticated role">

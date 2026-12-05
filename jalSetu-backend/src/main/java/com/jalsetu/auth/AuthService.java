@@ -4,6 +4,8 @@ import com.jalsetu.auth.AuthDtos.*;
 import com.jalsetu.common.BadRequestException;
 import com.jalsetu.common.Enums.RoleName;
 import com.jalsetu.common.ResourceNotFoundException;
+import com.jalsetu.common.Enums.NotificationType;
+import com.jalsetu.notification.NotificationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -28,6 +30,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final AuthenticationManager authenticationManager;
     private final JwtService jwtService;
+    private final NotificationService notificationService;
 
     @Transactional
     public AuthResponse register(RegisterRequest request) {
@@ -52,6 +55,8 @@ public class AuthService {
                 .build();
 
         user = userRepository.save(user);
+        notificationService.notifyAdmins("New user registered", user.getFullName() + " registered as a citizen.",
+                NotificationType.USER_REGISTERED, "USER", user.getId());
         String token = jwtService.generateToken(user);
         return AuthResponse.builder()
                 .accessToken(token)

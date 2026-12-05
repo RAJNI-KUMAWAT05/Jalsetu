@@ -415,6 +415,14 @@ export function PortalPage() {
   const [queueLoading, setQueueLoading] = useState(false)
   const [queueError, setQueueError] = useState('')
   const [usersList, setUsersList] = useState<any[]>([])
+  const [usersLoading, setUsersLoading] = useState(false)
+  const [usersError, setUsersError] = useState('')
+  const [usersPage, setUsersPage] = useState(0)
+  const [usersTotal, setUsersTotal] = useState(0)
+  const [usersRoleFilter, setUsersRoleFilter] = useState('')
+  const [usersSearch, setUsersSearch] = useState('')
+  const [usersSearchInput, setUsersSearchInput] = useState('')
+  const [usersRetry, setUsersRetry] = useState(0)
   const [officersList, setOfficersList] = useState<any[]>([])
   const [analyticsData, setAnalyticsData] = useState<Record<string, any> | null>(null)
   const [profileName, setProfileName] = useState('')
@@ -490,9 +498,17 @@ export function PortalPage() {
 
   const urlSearch = useMemo(() => new URLSearchParams(search).get('q') || '', [search])
 
+  useEffect(() => {
+    if (slug !== 'users') return
+    const timer = window.setTimeout(() => { setUsersPage(0); setUsersSearch(usersSearchInput) }, 300)
+    return () => window.clearTimeout(timer)
+  }, [slug, usersSearchInput])
+
   const loadSectionData = () => {
     if (slug !== 'reports') reportFetchVersion.current += 1
-    waterBodyApi.list().then((res) => setWaterBodies(res.data?.data ?? [])).catch(() => {})
+    if (['report', 'hotspots', 'water-quality', 'inspections', 'actions'].includes(slug)) {
+      waterBodyApi.list().then((res) => setWaterBodies(res.data?.data ?? [])).catch(() => {})
+    }
     if (slug === 'hotspots') {
       hotspotApi.list().then((res) => setHotspotsList(res.data?.data ?? [])).catch(() => {})
       hotspotApi.stats().then((res) => setHotspotStats(res.data?.data ?? null)).catch(() => {})
@@ -564,7 +580,16 @@ export function PortalPage() {
       setQueueLoading(true); setQueueError('')
       refreshNotifications().finally(() => setQueueLoading(false))
     } else if (slug === 'users' && isLoggedIn()) {
-      userApi.list({ size: 25 }).then((res) => setUsersList(res.data?.data?.content ?? [])).catch(() => {})
+      setUsersLoading(true); setUsersError('')
+      userApi.list({ size: 25, page: usersPage, ...(usersRoleFilter ? { role: usersRoleFilter } : {}), ...(usersSearch.trim() ? { search: usersSearch.trim() } : {}) })
+        .then((res) => {
+          const page = res.data?.data
+          if (!Array.isArray(page?.content)) throw new Error('User management returned an unexpected response. Retry or contact support.')
+          setUsersList(page.content)
+          setUsersTotal(page.totalElements ?? page.content.length)
+        })
+        .catch((error) => { setUsersList([]); setUsersTotal(0); setUsersError(apiErrorMessage(error, 'Unable to load users.')) })
+        .finally(() => setUsersLoading(false))
     }
   }
 
@@ -577,16 +602,7 @@ export function PortalPage() {
     setShowNewAction(false)
     setShowNewReading(false)
     loadSectionData()
-  }, [slug, urlSearch, reportStatusFilter, reportCategoryFilter, reportSeverityFilter, reportFromDate, reportToDate, reportsPage, refreshKey])
-
-  useEffect(() => {
-    if (slug !== 'notifications' || !isLoggedIn()) return
-    const interval = window.setInterval(() => {
-      notificationApi.list({ size: 25 }).then((res) => setNotificationsList(res.data?.data?.content ?? []))
-        .catch((error) => setQueueError(apiErrorMessage(error, 'Unable to refresh notifications.')))
-    }, 30_000)
-    return () => window.clearInterval(interval)
-  }, [slug])
+  }, [slug, urlSearch, reportStatusFilter, reportCategoryFilter, reportSeverityFilter, reportFromDate, reportToDate, reportsPage, refreshKey, usersPage, usersRoleFilter, usersSearch, usersRetry])
 
   const showToast = (msg: string) => {
     setToastMsg(msg)
@@ -1465,7 +1481,7 @@ export function PortalPage() {
                       setSelectedUser(upd)
                       setUsersList((prev) => prev.map((u) => (u.id === upd.id ? upd : u)))
                       showToast(`Role updated to ${formatEnum(roleOption)}`)
-                    }).catch(() => showToast('Failed to update role'))
+                    }).catch((error) => showToast(apiErrorMessage(error, 'Unable to update user role.')))
                   }}>Set {formatEnum(roleOption)}</button>
                 ))}
                 <button type="button" className="button-soft" onClick={() => {
@@ -1474,7 +1490,7 @@ export function PortalPage() {
                     setSelectedUser(upd)
                     setUsersList((prev) => prev.map((u) => (u.id === upd.id ? upd : u)))
                     showToast(`User ${upd.active ? 'activated' : 'deactivated'}`)
-                  }).catch(() => showToast('Failed to update status'))
+                  }).catch((error) => showToast(apiErrorMessage(error, 'Unable to update user status.')))
                 }}>{selectedUser.active ? 'Deactivate user' : 'Activate user'}</button>
               </div>
             </section>
@@ -1495,10 +1511,15 @@ export function PortalPage() {
             )}
             <section className="surface reports-card">
               <div className="card-head"><div><h3>{heading} queue</h3><p>Database records · click a row to manage</p></div>
+                {slug === 'users' && <button className="button-secondary" onClick={() => { setUsersError(''); setUsersLoading(true); userApi.list({ size: 25, page: usersPage, ...(usersRoleFilter ? { role: usersRoleFilter } : {}), ...(usersSearch.trim() ? { search: usersSearch.trim() } : {}) }).then((res) => { const page = res.data?.data; if (!Array.isArray(page?.content)) throw new Error('Unexpected user response'); setUsersList(page.content); setUsersTotal(page.totalElements ?? page.content.length) }).catch((error) => setUsersError(apiErrorMessage(error, 'Unable to load users.'))).finally(() => setUsersLoading(false)) }}>Retry / refresh</button>}
                 {slug === 'notifications' && <button className="button-secondary" onClick={() => notificationApi.markAllRead().then(() => { setNotificationsList((prev) => prev.map((n) => ({ ...n, isRead: true }))); showToast('All notifications marked as read') }).catch((error) => showToast(apiErrorMessage(error, 'Unable to mark notifications read.')))}>Mark all read</button>}
                 {slug === 'reports' && userRole === 'CITIZEN' && <button className="button-secondary" onClick={handleCreateButton}><Plus size={15} />Create new</button>}
                 {(slug === 'inspections' || slug === 'history' || slug === 'actions') && isAdmin && <button className="button-secondary" onClick={handleCreateButton}><Plus size={15} />Create new</button>}
               </div>
+              {slug === 'users' && <div className="table-tools">
+                <label className="table-search"><Search size={15} /><input value={usersSearchInput} onChange={(e) => setUsersSearchInput(e.target.value)} placeholder="Search users by name or email" /></label>
+                <label>Role <select value={usersRoleFilter} onChange={(e) => { setUsersPage(0); setUsersRoleFilter(e.target.value) }}><option value="">All roles</option><option value="ADMIN">Admin</option><option value="CITIZEN">Citizen</option><option value="FIELD_OFFICER">Field officer</option></select></label>
+              </div>}
               <div className="table-scroll">
                 <table>
                   <thead><tr><th>RECORD</th><th>LOCATION</th><th>STATUS</th><th>PRIORITY</th><th></th></tr></thead>
@@ -1518,7 +1539,9 @@ export function PortalPage() {
                 {slug === 'reports' && reportsError && <div className="empty-state" role="alert">{reportsError}</div>}
                 {['inspections','history','actions','notifications'].includes(slug) && queueLoading && <div className="empty-state" role="status">Loading {heading.toLowerCase()}…</div>}
                 {['inspections','history','actions','notifications'].includes(slug) && queueError && <div className="empty-state" role="alert">{queueError}</div>}
-                {tableRows.length === 0 && !reportsLoading && !reportsError && !queueLoading && !queueError && <div className="empty-state">{slug === 'reports' ? 'No reports match these filters.' : `No records found in ${heading.toLowerCase()}.`}</div>}
+                {slug === 'users' && usersLoading && <div className="empty-state" role="status">Loading users…</div>}
+                {slug === 'users' && usersError && <div className="empty-state" role="alert">{usersError}<br /><button className="button-secondary" onClick={() => setUsersRetry((value) => value + 1)}>Retry</button></div>}
+                {tableRows.length === 0 && !reportsLoading && !reportsError && !queueLoading && !queueError && !(slug === 'users' && (usersLoading || usersError)) && <div className="empty-state">{slug === 'reports' ? 'No reports match these filters.' : `No records found in ${heading.toLowerCase()}.`}</div>}
               </div>
               {slug === 'reports' && reportsTotalElements > 0 && (
                 <div className="table-footer" aria-label="Report pages">
@@ -1530,6 +1553,14 @@ export function PortalPage() {
                   </div>
                 </div>
               )}
+              {slug === 'users' && usersTotal > 0 && <div className="table-footer" aria-label="User pages">
+                <span>Showing {usersPage * 25 + 1}–{Math.min((usersPage + 1) * 25, usersTotal)} of {usersTotal}</span>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <button className="pagination-arrow" aria-label="Previous users page" disabled={usersPage === 0 || usersLoading} onClick={() => setUsersPage((page) => Math.max(0, page - 1))}><ChevronRight size={15} style={{ transform: 'rotate(180deg)' }} /></button>
+                  <span>Page {usersPage + 1} of {Math.max(1, Math.ceil(usersTotal / 25))}</span>
+                  <button className="pagination-arrow" aria-label="Next users page" disabled={(usersPage + 1) * 25 >= usersTotal || usersLoading} onClick={() => setUsersPage((page) => page + 1)}><ChevronRight size={15} /></button>
+                </div>
+              </div>}
             </section>
             <section className="surface hotspot-card">
               <div className="card-head"><div><h3>Recent activity</h3><p>Authority workspace updates</p></div><MoreHorizontal size={18} /></div>

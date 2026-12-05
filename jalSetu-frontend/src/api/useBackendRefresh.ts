@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 /** Refresh views after local writes, when the tab regains focus, and while visible. */
-export function useBackendRefresh(intervalMs = 20_000) {
+export function useBackendRefresh(intervalMs = 60_000) {
   const [refreshKey, setRefreshKey] = useState(0)
   useEffect(() => {
     const refresh = () => setRefreshKey((current) => current + 1)

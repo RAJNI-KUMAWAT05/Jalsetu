@@ -17,6 +17,19 @@ function formatEnum(value: string) {
   return value.replaceAll('_', ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase())
 }
 
+function MapResizeSync() {
+  const map = useMap()
+  useEffect(() => {
+    const invalidate = () => map.invalidateSize({ pan: false })
+    const frame = requestAnimationFrame(invalidate)
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(invalidate) : null
+    observer?.observe(map.getContainer())
+    window.addEventListener('resize', invalidate)
+    return () => { cancelAnimationFrame(frame); observer?.disconnect(); window.removeEventListener('resize', invalidate) }
+  }, [map])
+  return null
+}
+
 const selectedLocationIcon = L.divIcon({ className: 'jalsetu-location-marker', html: '<span></span>', iconSize: [24, 24], iconAnchor: [12, 12] })
 
 function PickerMapSync({ latitude, longitude }: { latitude: number | null; longitude: number | null }) {
@@ -124,6 +137,7 @@ export function LocationPicker({ latitude, longitude, onSelect, onConfirm, radiu
     {geoError && <div className="form-error" role="alert">{geoError}</div>}
     <div className="map-frame" style={{ height: 270, marginTop: 8 }}>
     <MapContainer center={latitude !== null && longitude !== null ? [latitude, longitude] : [23.247, 77.397]} zoom={12} scrollWheelZoom style={{ height: '100%', width: '100%' }}>
+      <MapResizeSync />
       <PickerMapSync latitude={latitude} longitude={longitude} />
       <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
       <ClickHandler />
@@ -146,8 +160,12 @@ export function MiniMap({ large = false, layerFilter, layerTypeFilter = 'All', s
   const refreshKey = useBackendRefresh()
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null)
   const [mapPoints, setMapPoints] = useState<any[]>([])
+  const [contextPoints, setContextPoints] = useState<any[]>([])
   const [mapLoading, setMapLoading] = useState(true)
+  const [contextLoading, setContextLoading] = useState(true)
   const [mapError, setMapError] = useState('')
+  const [contextError, setContextError] = useState('')
+  const [retryMap, setRetryMap] = useState(0)
   const [moreReportsInBounds, setMoreReportsInBounds] = useState(false)
   const reportsRequestVersion = useRef(0)
   const [mapBounds, setMapBounds] = useState({ minLat: 23.05, maxLat: 23.45, minLng: 77.15, maxLng: 77.65 })
@@ -160,7 +178,35 @@ export function MiniMap({ large = false, layerFilter, layerTypeFilter = 'All', s
   }, [])
 
   useEffect(() => {
+    let active = true
+    setContextLoading(true)
+    gisApi.allLayers().then((res) => {
+      if (!active) return
+      const features = res.data?.data?.features
+      if (!Array.isArray(features)) throw new Error('GIS layers returned an invalid response.')
+      const points = features.filter((feature: any) => feature?.properties?.layerType !== 'report'
+        && Array.isArray(feature?.geometry?.coordinates) && feature.geometry.coordinates.length >= 2)
+        .map((feature: any) => {
+          const [longitude, latitude] = feature.geometry.coordinates
+          const p = feature.properties || {}
+          const layer = String(p.layerType || 'gis feature')
+          const label = p.name || p.waterBodyName || p.samplingLocation || p.hotspotCode || p.inspectionCode || p.sampleCode || layer
+          const detail = layer === 'waterbody' ? `${formatEnum(p.type || 'waterbody')}${p.isIllustrative ? ' · Illustrative location' : ''}`
+            : layer === 'hotspot' ? `${formatEnum(p.riskCategory || '')} calculated risk · ${p.reportCount || 0} reports${p.isIllustrative ? ' · Illustrative' : ''}`
+            : layer === 'sampling_point' ? `${p.isVerified ? 'Verified' : p.isSimulated ? 'Simulated' : 'Unverified'} sampling point · ${p.waterBodyName || ''}`
+            : `${formatEnum(p.status || layer)}${p.priority ? ` · ${formatEnum(p.priority)}` : ''}`
+          return { latitude: Number(latitude), longitude: Number(longitude), label, detail, layer, id: p.id || label }
+        }).filter((point: any) => Number.isFinite(point.latitude) && Number.isFinite(point.longitude))
+      setContextPoints(points)
+      setContextError('')
+    }).catch((error) => { if (active) setContextError(apiErrorMessage(error, 'GIS layers could not be loaded.')) })
+      .finally(() => { if (active) setContextLoading(false) })
+    return () => { active = false }
+  }, [refreshKey, retryMap])
+
+  useEffect(() => {
     const requestVersion = ++reportsRequestVersion.current
+    setMapLoading(true)
     const timer = window.setTimeout(() => {
       gisApi.reports({ ...mapBounds, size: 500, page: 0,
         ...(categoryFilter ? { category: categoryFilter } : {}),
@@ -193,12 +239,12 @@ export function MiniMap({ large = false, layerFilter, layerTypeFilter = 'All', s
         .finally(() => { if (requestVersion === reportsRequestVersion.current) setMapLoading(false) })
     }, 180)
     return () => window.clearTimeout(timer)
-  }, [mapBounds, categoryFilter, severityFilter, statusFilter, fromDate, toDate, refreshKey])
+  }, [mapBounds, categoryFilter, severityFilter, statusFilter, fromDate, toDate, refreshKey, retryMap])
 
-  const visiblePoints = useMemo(() => mapPoints.filter((p) => {
+  const visiblePoints = useMemo(() => [...contextPoints, ...mapPoints].filter((p) => {
     const priority = !layerFilter || layerFilter === 'All priorities'
       || p.detail.toLowerCase().includes(layerFilter.toLowerCase().split(' ')[0])
-    const layer = !layerTypeFilter || layerTypeFilter === 'All' || layerTypeFilter === 'report'
+    const layer = !layerTypeFilter || layerTypeFilter === 'All' || p.layer === layerTypeFilter || (layerTypeFilter === 'report' && p.layer === 'report')
     const report = p.layer !== 'report' || (
       (!categoryFilter || p.category === categoryFilter)
       && (!severityFilter || p.severity === severityFilter)
@@ -208,10 +254,11 @@ export function MiniMap({ large = false, layerFilter, layerTypeFilter = 'All', s
     )
     const q = searchQuery.trim().toLowerCase()
     return priority && layer && report && (!q || p.label.toLowerCase().includes(q) || p.detail.toLowerCase().includes(q))
-  }), [mapPoints, layerFilter, layerTypeFilter, searchQuery, categoryFilter, severityFilter, statusFilter, fromDate, toDate])
+  }), [contextPoints, mapPoints, layerFilter, layerTypeFilter, searchQuery, categoryFilter, severityFilter, statusFilter, fromDate, toDate])
 
   return <div className={`map-frame ${large ? 'map-large' : ''}`}>
-    <MapContainer center={[23.247, 77.397]} zoom={12} scrollWheelZoom={false} zoomControl attributionControl style={{ height: '100%', width: '100%' }}>
+      <MapContainer center={[23.247, 77.397]} zoom={12} scrollWheelZoom={false} zoomControl attributionControl style={{ height: '100%', width: '100%' }}>
+      <MapResizeSync />
       <BoundsReporter onChange={reportBoundsChanged} />
       <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
       {visiblePoints.map((point, index) => {
@@ -230,10 +277,10 @@ export function MiniMap({ large = false, layerFilter, layerTypeFilter = 'All', s
         </CircleMarker>
       })}
     </MapContainer>
-    {mapLoading && <div className="empty-state" role="status">Loading GIS layers…</div>}
-    {mapError && <div className="empty-state" role="alert">{mapError}</div>}
-    {!mapError && moreReportsInBounds && <div className="empty-state" role="status">This view contains more than 500 reported locations. Zoom in to load a smaller map area.</div>}
-    {!mapLoading && !mapError && mapPoints.length === 0 && <div className="empty-state" role="status">No map features are currently available.</div>}
+    {(mapLoading || contextLoading) && <div className="empty-state" role="status">Loading GIS layers…</div>}
+    {(mapError || contextError) && <div className="empty-state" role="alert">{mapError || contextError}<br /><button className="button-secondary" onClick={() => setRetryMap((value) => value + 1)}>Retry map layers</button></div>}
+    {!mapError && !contextError && moreReportsInBounds && <div className="empty-state" role="status">This view contains more than 500 reported locations. Zoom in to load a smaller map area.</div>}
+    {!mapLoading && !contextLoading && !mapError && !contextError && mapPoints.length === 0 && contextPoints.length === 0 && <div className="empty-state" role="status">No map features are currently available.</div>}
     <div className="map-status"><span className="pulse-dot" />GIS MAP · BHOPAL</div>
     {large && <div className="map-legend"><b>Map layers</b><span><i className="legend-lake" />Waterbodies</span><span><i className="legend-report" />Citizen reports</span><span><i className="legend-sample" />Sampling points</span><span className="legend-disclaimer">Illustrative and reported layers</span></div>}
   </div>

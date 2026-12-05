@@ -7,6 +7,9 @@ import com.jalsetu.auth.RoleRepository;
 import com.jalsetu.auth.User;
 import com.jalsetu.auth.UserRepository;
 import com.jalsetu.common.Enums.RoleName;
+import com.jalsetu.common.Enums.NotificationType;
+import com.jalsetu.notification.Notification;
+import com.jalsetu.notification.NotificationRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -39,6 +42,7 @@ class AuthAndSecurityIntegrationTest {
     @Autowired private RoleRepository roleRepository;
     @Autowired private UserRepository userRepository;
     @Autowired private PasswordEncoder passwordEncoder;
+    @Autowired private NotificationRepository notificationRepository;
     @Value("${app.jwt.secret}") private String jwtSecret;
 
     @BeforeEach
@@ -63,6 +67,7 @@ class AuthAndSecurityIntegrationTest {
                 }
                 """;
         MvcResult regResult = mockMvc.perform(post("/api/auth/register")
+                        .with(distinctRegistrationAddress("citizen.test@jalsetu.in"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(registerBody))
                 .andExpect(status().isCreated())
@@ -164,6 +169,7 @@ class AuthAndSecurityIntegrationTest {
     @Test
     void publicRegistrationDefaultsToCitizenAndRejectsPrivilegedRoles() throws Exception {
         mockMvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .with(distinctRegistrationAddress("default.citizen@jalsetu.test"))
                         .content("""
                                 {"fullName":"Default Citizen","email":"default.citizen@jalsetu.test","phone":"+10000000001","password":"Test-only-Registration-2026"}
                                 """))
@@ -171,10 +177,118 @@ class AuthAndSecurityIntegrationTest {
                 .andExpect(jsonPath("$.data.user.role").value("CITIZEN"));
 
         for (String role : new String[]{"ADMIN", "FIELD_OFFICER"}) {
+            String rejectedEmail = "rejected." + role.toLowerCase() + "@jalsetu.test";
             mockMvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                            .with(distinctRegistrationAddress(rejectedEmail))
                             .content("{\"fullName\":\"Rejected Signup\",\"email\":\"rejected." + role.toLowerCase()
                                     + "@jalsetu.test\",\"password\":\"Test-only-Registration-2026\",\"role\":\"" + role + "\"}"))
                     .andExpect(status().isForbidden());
         }
+    }
+
+    @Test
+    void adminCanListRegisteredCitizensAndManageTheirRoleAndStatus() throws Exception {
+        String citizenEmail = "listed.citizen@jalsetu.test";
+        MvcResult registration = mockMvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .with(distinctRegistrationAddress(citizenEmail))
+                        .content("""
+                                {"fullName":"Listed Citizen","email":"listed.citizen@jalsetu.test","password":"Test-only-Registration-2026","role":"CITIZEN"}
+                                """))
+                .andExpect(status().isCreated()).andReturn();
+        String citizenToken = objectMapper.readTree(registration.getResponse().getContentAsString())
+                .get("data").get("accessToken").asText();
+
+        String adminEmail = "user.management.admin@jalsetu.test";
+        User admin = userRepository.findByEmailIgnoreCase(adminEmail).orElseGet(() -> userRepository.save(User.builder()
+                .fullName("User Management Admin").email(adminEmail)
+                .passwordHash(passwordEncoder.encode("Test-only-Password-2026!"))
+                .role(roleRepository.findByName(RoleName.ADMIN).orElseThrow()).active(true).build()));
+        MvcResult adminLogin = mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + adminEmail + "\",\"password\":\"Test-only-Password-2026!\"}"))
+                .andExpect(status().isOk()).andReturn();
+        String adminToken = objectMapper.readTree(adminLogin.getResponse().getContentAsString())
+                .get("data").get("accessToken").asText();
+
+        mockMvc.perform(get("/api/users").header("Authorization", "Bearer " + citizenToken))
+                .andExpect(status().isForbidden());
+        MvcResult listing = mockMvc.perform(get("/api/users").param("page", "0").param("size", "25")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[?(@.email=='" + citizenEmail + "')].role").value(org.hamcrest.Matchers.hasItem("CITIZEN")))
+                .andReturn();
+        JsonNode users = objectMapper.readTree(listing.getResponse().getContentAsString()).get("data").get("content");
+        long citizenId = java.util.stream.StreamSupport.stream(users.spliterator(), false)
+                .filter(user -> citizenEmail.equals(user.path("email").asText())).findFirst().orElseThrow().path("id").asLong();
+
+        mockMvc.perform(patch("/api/users/{id}/role", citizenId).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"FIELD_OFFICER\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.role").value("FIELD_OFFICER"));
+        mockMvc.perform(patch("/api/users/{id}/role", citizenId).header("Authorization", "Bearer " + citizenToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"role\":\"ADMIN\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch("/api/users/{id}/status", citizenId).header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"active\":false}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.active").value(false));
+    }
+
+    @Test
+    void notificationReadStateAndRecipientOwnershipAreEnforced() throws Exception {
+        String firstEmail = "notice.first@jalsetu.test";
+        String secondEmail = "notice.second@jalsetu.test";
+        String firstToken = registerAndGetToken(firstEmail);
+        String secondToken = registerAndGetToken(secondEmail);
+        User firstUser = userRepository.findByEmailIgnoreCase(firstEmail).orElseThrow();
+        User secondUser = userRepository.findByEmailIgnoreCase(secondEmail).orElseThrow();
+        Notification firstNotice = notificationRepository.save(Notification.builder().user(firstUser)
+                .title("Report submitted").message("Your report is queued.").type(NotificationType.REPORT_SUBMITTED)
+                .referenceType("REPORT").referenceId(901L).isRead(false).build());
+        Notification otherNotice = notificationRepository.save(Notification.builder().user(secondUser)
+                .title("Private update").message("Private notice").type(NotificationType.REPORT_SUBMITTED)
+                .referenceType("REPORT").referenceId(902L).isRead(false).build());
+
+        mockMvc.perform(get("/api/notifications").header("Authorization", "Bearer " + firstToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[?(@.id == " + firstNotice.getId() + ")]").isNotEmpty())
+                .andExpect(jsonPath("$.data.content[?(@.id == " + otherNotice.getId() + ")]").isEmpty());
+        mockMvc.perform(get("/api/notifications/unread-count").header("Authorization", "Bearer " + firstToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(1));
+        mockMvc.perform(patch("/api/notifications/{id}/read", firstNotice.getId()).header("Authorization", "Bearer " + firstToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.isRead").value(true));
+        mockMvc.perform(get("/api/notifications/unread-count").header("Authorization", "Bearer " + firstToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(0));
+        mockMvc.perform(patch("/api/notifications/{id}/read", otherNotice.getId()).header("Authorization", "Bearer " + firstToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void newCitizenRegistrationNotifiesAdminsOnly() throws Exception {
+        String adminEmail = "registration.notice.admin@jalsetu.test";
+        userRepository.save(User.builder().fullName("Registration Admin").email(adminEmail)
+                .passwordHash(passwordEncoder.encode("Test-only-Password-2026!"))
+                .role(roleRepository.findByName(RoleName.ADMIN).orElseThrow()).active(true).build());
+        MvcResult login = mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + adminEmail + "\",\"password\":\"Test-only-Password-2026!\"}"))
+                .andExpect(status().isOk()).andReturn();
+        String adminToken = objectMapper.readTree(login.getResponse().getContentAsString())
+                .get("data").get("accessToken").asText();
+        String citizenToken = registerAndGetToken("registration.notice.citizen@jalsetu.test");
+
+        mockMvc.perform(get("/api/notifications").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[?(@.type == 'USER_REGISTERED')]").isNotEmpty());
+        mockMvc.perform(get("/api/notifications").header("Authorization", "Bearer " + citizenToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[?(@.type == 'USER_REGISTERED')]").isEmpty());
+    }
+
+    private String registerAndGetToken(String email) throws Exception {
+        MvcResult response = mockMvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .with(distinctRegistrationAddress(email))
+                        .content("{\"fullName\":\"Notice User\",\"email\":\"" + email
+                                + "\",\"password\":\"Test-only-Registration-2026\",\"role\":\"CITIZEN\"}"))
+                .andExpect(status().isCreated()).andReturn();
+        return objectMapper.readTree(response.getResponse().getContentAsString()).get("data").get("accessToken").asText();
+    }
+
+    private org.springframework.test.web.servlet.request.RequestPostProcessor distinctRegistrationAddress(String email) {
+        int octet = Math.floorMod(email.hashCode(), 254) + 1;
+        return request -> { request.setRemoteAddr("198.51.100." + octet); return request; };
     }
 }

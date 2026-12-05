@@ -78,6 +78,7 @@ public final class Enums {
     }
 
     public enum NotificationType {
+        USER_REGISTERED,
         REPORT_SUBMITTED,
         REPORT_STATUS_CHANGED,
         REPORT_VERIFIED,
