@@ -1,14 +1,17 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Activity, ArrowRight, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, ClipboardCheck, Clock3, Droplets, Filter, Layers3, MapPin, MoreHorizontal, Plus, Search, SlidersHorizontal, Sparkles, TrendingUp, Waves, X } from 'lucide-react'
-import { actionApi, API_BASE_URL, apiErrorMessage, dashboardApi, getStoredUser, hotspotApi, inspectionApi, isLoggedIn, notificationApi, reportApi, userApi, waterBodyApi, waterQualityApi } from '../api'
+import { actionApi, API_BASE_URL, apiErrorMessage, dashboardApi, getStoredUser, hotspotApi, inspectionApi, isLoggedIn, notificationApi, reportApi, reportResolutionApi, userApi, waterBodyApi, waterQualityApi } from '../api'
 import { CleanEarnCard, CleanupReviewSummary } from './Cleanup'
 import { MediaCapture } from './MediaCapture'
+import { ProtectedEvidenceStrip } from './ProtectedEvidenceStrip'
 import { useBackendRefresh } from '../api/useBackendRefresh'
 
 const colors = ['lavender', 'peach', 'mint', 'sky', 'rose']
 const MiniMap = lazy(() => import('./MapViews').then((module) => ({ default: module.MiniMap })))
 const LocationPicker = lazy(() => import('./MapViews').then((module) => ({ default: module.LocationPicker })))
+const LocationPreview = lazy(() => import('./MapViews').then((module) => ({ default: module.LocationPreview })))
+const SpeechDescription = lazy(() => import('./SpeechDescription').then((module) => ({ default: module.SpeechDescription })))
 const ActivityChart = lazy(() => import('./ChartViews').then((module) => ({ default: module.ActivityChart })))
 const CategoryChart = lazy(() => import('./ChartViews').then((module) => ({ default: module.CategoryChart })))
 const WaterQualityChart = lazy(() => import('./ChartViews').then((module) => ({ default: module.WaterQualityChart })))
@@ -338,11 +341,11 @@ function PersonalDashboard({ role }: { role: 'CITIZEN' | 'FIELD_OFFICER' }) {
     {error && <div className="empty-state" role="alert">{error}</div>}
     <div className="kpi-grid">{cards.map(([label, value, Icon]: any) => <article className="kpi-card" key={label}><div className="kpi-top"><span>{label}</span><span className="kpi-icon mint"><Icon size={17} /></span></div><div className="kpi-value">{loading ? '—' : value}</div></article>)}</div>
     {role === 'CITIZEN' ? <CleanEarnCard /> : <CleanupReviewSummary />}
-    <section className="surface reports-card"><div className="card-head"><div><h3>{role === 'CITIZEN' ? 'Recent reports' : 'Assigned inspections'}</h3><p>Live records associated with your account</p></div>
+    <section className="surface reports-card"><div className="card-head"><div><h3>{role === 'CITIZEN' ? 'Recent reports' : 'My Assigned Inspections'}</h3><p>Live records associated with your account</p></div>
       <Link className="text-link" to={role === 'CITIZEN' ? '/app/reports' : '/app/inspections'}>Open queue <ArrowRight size={14} /></Link></div>
       {loading ? <div className="empty-state" role="status">Loading your records…</div> : role === 'CITIZEN'
         ? reports.length ? <div className="table-scroll"><table><thead><tr><th>REPORT</th><th>LOCATION</th><th>STATUS</th><th>UPDATED</th></tr></thead><tbody>{reports.slice(0, 8).map((r) => <tr key={r.id}><td>{r.reportCode}</td><td>{r.locationText}</td><td><Status>{formatEnum(r.status)}</Status></td><td>{new Date(r.updatedAt).toLocaleDateString('en-IN')}</td></tr>)}</tbody></table></div> : <div className="empty-state">You have not submitted any reports yet.</div>
-        : inspections.length ? <div className="table-scroll"><table><thead><tr><th>INSPECTION</th><th>WATERBODY</th><th>STATUS</th><th>DEADLINE</th></tr></thead><tbody>{inspections.slice(0, 8).map((i) => <tr key={i.id}><td>{i.inspectionCode}</td><td>{i.waterBodyName || 'Field location'}</td><td><Status>{formatEnum(i.status)}</Status></td><td>{i.deadline ? new Date(i.deadline).toLocaleDateString('en-IN') : 'Not scheduled'}</td></tr>)}</tbody></table></div> : <div className="empty-state">No inspections are assigned to you.</div>}
+        : inspections.length ? <div className="table-scroll"><table><thead><tr><th>INSPECTION</th><th>REPORT</th><th>LOCATION</th><th>INSPECTION STATUS</th><th>REPORT STATUS</th><th>ASSIGNED</th><th>ACTION</th></tr></thead><tbody>{inspections.slice(0, 8).map((i) => <tr key={i.id}><td>{i.inspectionCode} · #{i.id}</td><td>{i.reportId != null ? `${i.reportCode || 'Linked report'} · #${i.reportId}` : 'No linked report'}</td><td>{i.reportLocationText || i.waterBodyName || 'Field location'}</td><td><Status>{formatEnum(i.status)}</Status></td><td>{i.reportStatus ? <Status>{formatEnum(i.reportStatus)}</Status> : i.reportId != null ? 'Status unavailable' : '—'}</td><td>{new Date(i.assignmentDate || i.createdAt).toLocaleDateString('en-IN')}</td><td><Link className="button-secondary report-view-action" to={role === 'FIELD_OFFICER' ? `/app/inspections/${i.id}` : `/app/inspections?inspectionId=${i.id}`}>Open inspection <ArrowRight size={14} /></Link></td></tr>)}</tbody></table></div> : <div className="empty-state">No inspections are assigned to you.</div>}
     </section>
     <section className="surface map-card wide-map-card"><div className="card-head"><div><h3>Public lake monitoring map</h3><p>Reported locations and monitoring layers</p></div><Link to="/app/map" className="text-link">Open map <ArrowRight size={14} /></Link></div><Suspense fallback={<div className="empty-state" role="status">Loading interactive map…</div>}><MiniMap /></Suspense></section>
   </div>
@@ -379,6 +382,7 @@ export function PortalPage() {
   const [category, setCategory] = useState('')
   const [severity, setSeverity] = useState('MEDIUM')
   const [locationText, setLocationText] = useState('')
+  const geocodedReportAddress = useRef('')
   const [description, setDescription] = useState('')
   const [lat, setLat] = useState<number | null>(null)
   const [lng, setLng] = useState<number | null>(null)
@@ -404,6 +408,17 @@ export function PortalPage() {
   const [reportSeverityFilter, setReportSeverityFilter] = useState('')
   const [reportFromDate, setReportFromDate] = useState('')
   const [reportToDate, setReportToDate] = useState('')
+  const [reportSearchInput, setReportSearchInput] = useState('')
+  const [reportSearch, setReportSearch] = useState('')
+  const [reportSort, setReportSort] = useState('newest')
+  const [reportSummary, setReportSummary] = useState<Record<string, number> | null>(null)
+  const [reportSummaryLoading, setReportSummaryLoading] = useState(false)
+  const [reportSummaryError, setReportSummaryError] = useState('')
+  const [reportSummaryRetry, setReportSummaryRetry] = useState(0)
+  const [reportsRetry, setReportsRetry] = useState(0)
+  const [reportActionPending, setReportActionPending] = useState(false)
+  const [reportRelatedInspections, setReportRelatedInspections] = useState<any[]>([])
+  const [reportRelatedActions, setReportRelatedActions] = useState<any[]>([])
   const [hotspotsList, setHotspotsList] = useState<any[]>([])
   const [hotspotStats, setHotspotStats] = useState<any>(null)
   const [readingsList, setReadingsList] = useState<any[]>([])
@@ -438,6 +453,22 @@ export function PortalPage() {
   const [assignOfficerId, setAssignOfficerId] = useState('')
 
   const [selectedInspection, setSelectedInspection] = useState<any | null>(null)
+  const selectedInspectionPanel = useRef<HTMLElement | null>(null)
+  const lastUrlInspectionId = useRef('')
+  const [inspectionSaving, setInspectionSaving] = useState(false)
+  const [inspectionSaveError, setInspectionSaveError] = useState('')
+  const [inspectionActions, setInspectionActions] = useState<any[]>([])
+  const [inspObservedSeverity, setInspObservedSeverity] = useState('')
+  const [inspAdditionalObservations, setInspAdditionalObservations] = useState('')
+  const [inspInspectionAt, setInspInspectionAt] = useState('')
+  const [inspActionRequired, setInspActionRequired] = useState('')
+  const [inspResolutionJustification, setInspResolutionJustification] = useState('')
+  const [resolutionSummary, setResolutionSummary] = useState('')
+  const [resolutionReviewNotes, setResolutionReviewNotes] = useState('')
+  const [inspectionFilter, setInspectionFilter] = useState('ALL')
+  const [inspectionPage, setInspectionPage] = useState(0)
+  const [inspectionTotalPages, setInspectionTotalPages] = useState(1)
+  const [resolutionPending, setResolutionPending] = useState(false)
   const [inspectionLatitude, setInspectionLatitude] = useState<number | null>(null)
   const [inspectionLongitude, setInspectionLongitude] = useState<number | null>(null)
   const [inspectionLocationChanged, setInspectionLocationChanged] = useState(false)
@@ -466,6 +497,7 @@ export function PortalPage() {
 
   const [selectedAction, setSelectedAction] = useState<any | null>(null)
   const [actionNotes, setActionNotes] = useState('')
+  const [actionLocationConfirmed, setActionLocationConfirmed] = useState(false)
   const [showNewAction, setShowNewAction] = useState(false)
   const [newActionTitle, setNewActionTitle] = useState('')
   const [newActionDesc, setNewActionDesc] = useState('')
@@ -484,6 +516,29 @@ export function PortalPage() {
   const [actionDueDate, setActionDueDate] = useState('')
   const reportFetchVersion = useRef(0)
 
+  useEffect(() => {
+    if (slug !== 'reports') return
+    const timer = window.setTimeout(() => { setReportsPage(0); setReportSearch(reportSearchInput.trim()) }, 300)
+    return () => window.clearTimeout(timer)
+  }, [slug, reportSearchInput])
+
+  useEffect(() => {
+    if (slug !== 'reports' || !isAdmin) return
+    let active = true
+    setReportSummaryLoading(true); setReportSummaryError('')
+    const count = (params: Record<string, string>) => reportApi.list({ page: 0, size: 1, ...params })
+      .then((response) => Number(response.data?.data?.totalElements || 0))
+    Promise.all([
+      count({}), count({ status: 'SUBMITTED' }).then((value) => value), count({ status: 'PENDING_REVIEW' }),
+      count({ status: 'INSPECTION_ASSIGNED' }), count({ status: 'ACTION_IN_PROGRESS' }), count({ status: 'RESOLVED' }),
+      count({ severity: 'HIGH' }), count({ severity: 'CRITICAL' }),
+    ]).then(([total, submitted, pending, inspection, inProgress, resolved, high, critical]) => {
+      if (active) setReportSummary({ total, pending: submitted + pending, inspection, inProgress, resolved, highPriority: high + critical })
+    }).catch((error) => { if (active) setReportSummaryError(apiErrorMessage(error, 'Report summary is temporarily unavailable.')) })
+      .finally(() => { if (active) setReportSummaryLoading(false) })
+    return () => { active = false }
+  }, [slug, isAdmin, refreshKey, reportSummaryRetry])
+
   const [selectedUser, setSelectedUser] = useState<any | null>(null)
   const [showNewReading, setShowNewReading] = useState(false)
   const [wqWaterBodyId, setWqWaterBodyId] = useState('')
@@ -497,6 +552,7 @@ export function PortalPage() {
   const [wqTurbidity, setWqTurbidity] = useState('6.5')
 
   const urlSearch = useMemo(() => new URLSearchParams(search).get('q') || '', [search])
+  const urlInspectionId = useMemo(() => new URLSearchParams(search).get('inspectionId') || '', [search])
 
   useEffect(() => {
     if (slug !== 'users') return
@@ -540,11 +596,13 @@ export function PortalPage() {
         page: reportsPage,
         size: 25,
         ...(urlSearch ? { search: urlSearch } : {}),
+        ...(reportSearch ? { search: reportSearch } : {}),
         ...(reportStatusFilter ? { status: reportStatusFilter } : {}),
         ...(reportCategoryFilter ? { category: reportCategoryFilter } : {}),
         ...(reportSeverityFilter ? { severity: reportSeverityFilter } : {}),
         ...(reportFromDate ? { fromDate: new Date(`${reportFromDate}T00:00:00`).toISOString() } : {}),
         ...(reportToDate ? { toDate: new Date(`${reportToDate}T23:59:59.999`).toISOString() } : {}),
+        ...(reportSort === 'oldest' ? { sortBy: 'createdAt', sortDir: 'ASC' } : reportSort === 'priority' ? { sortBy: 'severity', sortDir: 'ASC' } : { sortBy: 'createdAt', sortDir: 'DESC' }),
       }).then((res) => {
         if (version !== reportFetchVersion.current) return
         const page = res.data?.data
@@ -557,7 +615,7 @@ export function PortalPage() {
       if (isStaff) userApi.officers().then((res) => setOfficersList(res.data?.data ?? [])).catch(() => {})
     } else if ((slug === 'inspections' || slug === 'history') && isLoggedIn()) {
       setQueueLoading(true); setQueueError('')
-      inspectionApi.list({ size: 25 }).then((res) => setInspectionsList(res.data?.data?.content ?? []))
+      inspectionApi.list({ page: inspectionPage, size: 25 }).then((res) => { setInspectionsList(res.data?.data?.content ?? []); setInspectionTotalPages(res.data?.data?.totalPages ?? 1) })
         .catch((error) => { setInspectionsList([]); setQueueError(apiErrorMessage(error, 'Unable to load inspections.')) })
         .finally(() => setQueueLoading(false))
       if (isAdmin) {
@@ -601,8 +659,11 @@ export function PortalPage() {
     setShowNewInspection(false)
     setShowNewAction(false)
     setShowNewReading(false)
+  }, [slug])
+
+  useEffect(() => {
     loadSectionData()
-  }, [slug, urlSearch, reportStatusFilter, reportCategoryFilter, reportSeverityFilter, reportFromDate, reportToDate, reportsPage, refreshKey, usersPage, usersRoleFilter, usersSearch, usersRetry])
+  }, [slug, urlSearch, reportSearch, reportSort, reportStatusFilter, reportCategoryFilter, reportSeverityFilter, reportFromDate, reportToDate, reportsPage, refreshKey, reportsRetry, usersPage, usersRoleFilter, usersSearch, usersRetry, inspectionPage])
 
   const showToast = (msg: string) => {
     setToastMsg(msg)
@@ -640,7 +701,7 @@ export function PortalPage() {
       } })
       const created = res.data?.data
       if (!created?.id || !created.reportCode) throw new Error('The server response did not include the saved report.')
-      setCategory(''); setSeverity('MEDIUM'); setLocationText(''); setDescription(''); setReportMedia([]); setLat(null); setLng(null); setReportLocationConfirmed(false)
+      setCategory(''); setSeverity('MEDIUM'); setLocationText(''); geocodedReportAddress.current = ''; setDescription(''); setReportMedia([]); setLat(null); setLng(null); setReportLocationConfirmed(false)
       setReportsList((current) => [created, ...current.filter((report) => report.id !== created.id)])
       navigate('/app/reports')
       showToast(`Report ${created.reportCode} submitted and saved.`)
@@ -654,24 +715,36 @@ export function PortalPage() {
 
   const openReportDetail = async (report: any) => {
     setSelectedReport(report)
+    setResolutionSummary(report.resolutionSummary || '')
+    setResolutionReviewNotes(report.resolutionReviewNotes || '')
     setStatusRemarks('')
     setRejectionReason('')
     setAssignOfficerId(report.assignedOfficerId ? String(report.assignedOfficerId) : '')
     setReportHistoryLoading(true)
     setReportHistoryError('')
+    setReportRelatedInspections([]); setReportRelatedActions([])
     try {
-      const [detail, history] = await Promise.allSettled([reportApi.getById(report.id), reportApi.getHistory(report.id)])
+      const [detail, history, inspections, actions] = await Promise.allSettled([
+        reportApi.getById(report.id), reportApi.getHistory(report.id), inspectionApi.list({ page: 0, size: 100 }), actionApi.list({ page: 0, size: 100 }),
+      ])
       if (detail.status === 'fulfilled') setSelectedReport(detail.value.data?.data ?? report)
       else setReportHistoryError(apiErrorMessage(detail.reason, 'Unable to load report details.'))
       if (history.status === 'fulfilled') setReportHistory(history.value.data?.data ?? [])
       else setReportHistoryError((current) => [current, apiErrorMessage(history.reason, 'Unable to load report history.')].filter(Boolean).join(' '))
+      if (inspections.status === 'fulfilled') setReportRelatedInspections((inspections.value.data?.data?.content ?? []).filter((item: any) => Number(item.reportId) === Number(report.id)))
+      if (actions.status === 'fulfilled') setReportRelatedActions((actions.value.data?.data?.content ?? []).filter((item: any) => Number(item.reportId) === Number(report.id)))
     } finally {
       setReportHistoryLoading(false)
     }
   }
 
   const handleUpdateReportStatus = async (nextStatus: string) => {
-    if (!selectedReport) return
+    if (!selectedReport || reportActionPending) return
+    const confirmation = nextStatus === 'REJECTED' ? 'Reject this report? This action will be recorded in its history.'
+      : nextStatus === 'RESOLVED' ? 'Mark this report resolved? This action will be recorded in its history.'
+        : `Update this report to ${formatEnum(nextStatus)}?`
+    if (!window.confirm(confirmation)) return
+    setReportActionPending(true)
     try {
       const res = await reportApi.updateStatus(selectedReport.id, {
         status: nextStatus,
@@ -684,13 +757,59 @@ export function PortalPage() {
       setReportsList((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
       const hist = await reportApi.getHistory(updated.id)
       setReportHistory(hist.data?.data ?? [])
+      setReportSummaryRetry((value) => value + 1)
       showToast(`Report ${updated.reportCode} updated to ${formatEnum(nextStatus)}`)
     } catch (err: any) {
       showToast(apiErrorMessage(err, 'Failed to update report status.'))
-    }
+    } finally { setReportActionPending(false) }
+  }
+
+  const approveIssueResolution = async () => {
+    if (!selectedReport || resolutionPending || !resolutionSummary.trim()) return
+    setResolutionPending(true)
+    try {
+      const response = await reportResolutionApi.approve(selectedReport.id, resolutionSummary.trim())
+      setSelectedReport(response.data?.data)
+      setReportsList((rows) => rows.map((row) => row.id === selectedReport.id ? response.data.data : row))
+      setResolutionSummary('')
+      const history = await reportApi.getHistory(selectedReport.id)
+      setReportHistory(history.data?.data ?? [])
+      showToast(`Issue ${response.data?.data?.reportCode} marked resolved.`)
+    } catch (error) { showToast(apiErrorMessage(error, 'Issue resolution could not be approved.')) }
+    finally { setResolutionPending(false) }
+  }
+
+  const rejectIssueResolution = async () => {
+    if (!selectedReport || resolutionPending || !resolutionReviewNotes.trim()) return
+    setResolutionPending(true)
+    try {
+      const response = await reportResolutionApi.reject(selectedReport.id, resolutionReviewNotes.trim())
+      setSelectedReport(response.data?.data)
+      setReportsList((rows) => rows.map((row) => row.id === selectedReport.id ? response.data.data : row))
+      const history = await reportApi.getHistory(selectedReport.id)
+      setReportHistory(history.data?.data ?? [])
+      showToast('Resolution returned to the Field Officer for follow-up.')
+    } catch (error) { showToast(apiErrorMessage(error, 'Resolution review could not be saved.')) }
+    finally { setResolutionPending(false) }
   }
 
   const openInspectionDetail = async (ins: any) => {
+    setInspectionSaveError('')
+    const requestedId = String(ins.id)
+    lastUrlInspectionId.current = requestedId
+    const params = new URLSearchParams(search)
+    if (params.get('inspectionId') !== requestedId) {
+      params.set('inspectionId', requestedId)
+      navigate({ pathname, search: params.toString() }, { replace: true })
+    }
+    let current = ins
+    try {
+      const detail = await inspectionApi.getById(Number(ins.id))
+      current = detail.data?.data ?? ins
+    } catch (error) {
+      setInspectionSaveError(apiErrorMessage(error, 'Inspection details could not be loaded.'))
+    }
+    ins = current
     setSelectedInspection(ins)
     setInspectionLatitude(ins.latitude ?? null)
     setInspectionLongitude(ins.longitude ?? null)
@@ -703,26 +822,84 @@ export function PortalPage() {
     setInspectionInstructions(ins.instructions || '')
     setInspFindings(ins.findings || '')
     setInspRecAction(ins.recommendedAction || '')
+    setInspObservedSeverity(ins.observedSeverity || ins.reportSeverity || '')
+    setInspAdditionalObservations(ins.additionalObservations || '')
+    setInspInspectionAt(ins.inspectionAt ? new Date(ins.inspectionAt).toISOString().slice(0, 16) : '')
+    setInspActionRequired(ins.correctiveActionRequired == null ? '' : String(ins.correctiveActionRequired))
+    setInspResolutionJustification(ins.resolutionJustification || '')
+    setResolutionSummary('')
     setInspStatus('')
     setInspReviewNotes(ins.reviewNotes || '')
     setEvidenceFiles([])
     try {
       const ev = await inspectionApi.getEvidence(ins.id)
       setInspectionEvidence(ev.data?.data ?? [])
-    } catch {
+    } catch (error) {
       setInspectionEvidence([])
+      setInspectionSaveError(apiErrorMessage(error, 'Inspection evidence could not be loaded.'))
     }
+    try {
+      const actions = await actionApi.list({ page: 0, size: 100 })
+      setInspectionActions((actions.data?.data?.content ?? []).filter((action: any) => Number(action.inspectionId) === Number(ins.id)))
+    } catch (error) { setInspectionActions([]); setInspectionSaveError(apiErrorMessage(error, 'Corrective actions could not be loaded.')) }
   }
 
-  const handleUpdateInspection = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!selectedInspection) return
+  useEffect(() => {
+    if (slug !== 'inspections' || !urlInspectionId || lastUrlInspectionId.current === urlInspectionId) return
+    lastUrlInspectionId.current = urlInspectionId
+    void openInspectionDetail({ id: Number(urlInspectionId) })
+  }, [slug, urlInspectionId])
+
+  useEffect(() => {
+    if (selectedInspection) selectedInspectionPanel.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [selectedInspection?.id])
+
+  useEffect(() => {
+    if (!selectedInspection || (slug !== 'inspections' && slug !== 'history')) return
+    let active = true
+    Promise.allSettled([
+      inspectionApi.getById(Number(selectedInspection.id)),
+      actionApi.list({ page: 0, size: 100 }),
+    ]).then(([inspectionResult, actionResult]) => {
+      if (!active) return
+      if (inspectionResult.status === 'fulfilled' && inspectionResult.value.data?.data) {
+        setSelectedInspection((current: any) => current?.id === selectedInspection.id ? inspectionResult.value.data.data : current)
+      }
+      if (actionResult.status === 'fulfilled') {
+        const allActions = actionResult.value.data?.data?.content ?? []
+        setInspectionActions(allActions.filter((action: any) => Number(action.inspectionId) === Number(selectedInspection.id)))
+      }
+    })
+    return () => { active = false }
+  }, [selectedInspection?.id, refreshKey, slug])
+
+  const closeInspectionDetail = () => {
+    setSelectedInspection(null)
+    lastUrlInspectionId.current = ''
+    const params = new URLSearchParams(search)
+    params.delete('inspectionId')
+    navigate({ pathname, search: params.toString() }, { replace: true })
+  }
+
+  const saveInspection = async (nextStatus?: string) => {
+    if (!selectedInspection || inspectionSaving) return
+    if (nextStatus === 'READY_FOR_REVIEW' && (!inspFindings.trim() || !inspObservedSeverity || inspActionRequired === ''
+      || (inspActionRequired === 'false' && !inspResolutionJustification.trim())
+      || (inspActionRequired === 'true' && !inspRecAction.trim()))) {
+      setInspectionSaveError('Complete findings, severity, action decision and any required justification before submission.'); return
+    }
     if (inspectionLocationChanged && !inspectionLocationConfirmed) { showToast('Confirm the inspection location before saving.'); return }
+    setInspectionSaving(true)
+    setInspectionSaveError('')
     try {
-      const res = await inspectionApi.update(selectedInspection.id, {
-        ...(inspStatus ? { status: inspStatus } : {}),
+      const updatePayload = {
         findings: inspFindings,
         recommendedAction: inspRecAction,
+        additionalObservations: inspAdditionalObservations,
+        observedSeverity: inspObservedSeverity || undefined,
+        inspectionAt: inspInspectionAt ? new Date(inspInspectionAt).toISOString() : undefined,
+        correctiveActionRequired: inspActionRequired === '' ? undefined : inspActionRequired === 'true',
+        resolutionJustification: inspResolutionJustification || undefined,
         ...(isAdmin ? {
           reviewNotes: inspReviewNotes || undefined,
           assignedOfficerId: newInspOfficerId ? Number(newInspOfficerId) : undefined,
@@ -733,6 +910,10 @@ export function PortalPage() {
         } : {}),
         ...(inspectionLocationChanged && inspectionLatitude !== null && inspectionLongitude !== null
           ? { latitude: inspectionLatitude, longitude: inspectionLongitude } : {}),
+      }
+      let res = await inspectionApi.update(selectedInspection.id, {
+        ...updatePayload,
+        ...(!nextStatus && (inspStatus || undefined) ? { status: inspStatus } : {}),
       })
       const updated = res.data?.data
       setSelectedInspection(updated)
@@ -744,12 +925,35 @@ export function PortalPage() {
         setInspectionEvidence((prev) => [...prev, ...(evRes.data?.data ?? [])])
         setEvidenceFiles([])
       }
+      if (nextStatus) {
+        res = await inspectionApi.update(selectedInspection.id, { status: nextStatus })
+        setSelectedInspection(res.data?.data)
+        setInspectionsList((prev) => prev.map((x) => x.id === res.data?.data?.id ? res.data.data : x))
+      }
+      setInspStatus('')
       setInspectionLocationChanged(false)
       setInspectionLocationConfirmed(false)
-      showToast(`Inspection ${updated.inspectionCode} updated`)
+      showToast(nextStatus === 'IN_PROGRESS' ? 'Inspection started.' : nextStatus === 'READY_FOR_REVIEW' ? 'Inspection submitted for Admin review.' : `Inspection ${updated.inspectionCode} findings saved`)
     } catch (err: any) {
-      showToast(err.response?.data?.message || 'Failed to update inspection.')
+      setInspectionSaveError(apiErrorMessage(err, 'Failed to update inspection. Your changes are still available; please retry.'))
+    } finally { setInspectionSaving(false) }
+  }
+
+  const handleUpdateInspection = (e: React.FormEvent) => { e.preventDefault(); void saveInspection() }
+
+  const submitResolutionRequest = async () => {
+    if (!selectedInspection?.reportId || !resolutionSummary.trim() || resolutionPending) {
+      setInspectionSaveError('Enter a resolution summary before requesting final approval.'); return
     }
+    setResolutionPending(true); setInspectionSaveError('')
+    try {
+      const result = await reportResolutionApi.request(selectedInspection.reportId, resolutionSummary.trim())
+      const report = result.data?.data
+      setSelectedInspection((current: any) => current ? { ...current, resolutionSummary: report?.resolutionSummary, resolutionRequestedAt: report?.resolutionRequestedAt, resolutionReviewStatus: report?.resolutionReviewStatus, resolutionReviewNotes: report?.resolutionReviewNotes, reportStatus: report?.status } : current)
+      showToast('Resolution recommendation sent to Admin for approval.')
+      setResolutionSummary('')
+    } catch (error) { setInspectionSaveError(apiErrorMessage(error, 'Resolution request could not be submitted.')) }
+    finally { setResolutionPending(false) }
   }
 
   const handleCreateInspection = async (e: React.FormEvent) => {
@@ -783,10 +987,12 @@ export function PortalPage() {
         status: nextStatus,
         completionNotes: actionNotes || undefined,
         reviewNotes: actionReviewNotes || undefined,
+        workLocationConfirmed: actionLocationConfirmed,
       })
       const updated = res.data?.data
       setSelectedAction(updated)
       setActionsList((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
+      setInspectionActions((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
       showToast(`Action ${updated.actionCode} marked ${formatEnum(nextStatus)}`)
     } catch (err: any) {
       showToast(err.response?.data?.message || 'Failed to update corrective action.')
@@ -924,10 +1130,18 @@ export function PortalPage() {
     return { d: new Date(r.sampledAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }), ph, oxygen }
   })
 
+  const filteredInspections = inspectionsList.filter((ins: any) => {
+    if (inspectionFilter === 'PENDING') return ['ASSIGNED', 'INFO_REQUESTED'].includes(ins.status)
+    if (inspectionFilter === 'IN_PROGRESS') return ins.status === 'IN_PROGRESS'
+    if (inspectionFilter === 'COMPLETED') return ['READY_FOR_REVIEW', 'COMPLETED', 'APPROVED', 'CLOSED'].includes(ins.status)
+    if (inspectionFilter === 'OVERDUE') return ins.deadline && new Date(ins.deadline).getTime() < Date.now() && !['APPROVED', 'CLOSED', 'CANCELLED'].includes(ins.status)
+    return true
+  })
+
   const tableRows = slug === 'reports' && reportsList.length > 0
     ? reportsList.map((r: any, i: number) => ({ id: r.reportCode, raw: r, type: formatEnum(r.category), location: r.locationText, date: new Date(r.createdAt).toLocaleDateString('en-IN'), status: formatEnum(r.status), priority: formatEnum(r.severity), initials: r.reportCode.slice(-2), color: colors[i % colors.length] }))
     : (slug === 'inspections' || slug === 'history') && inspectionsList.length > 0
-      ? inspectionsList.map((ins: any, i: number) => ({ id: ins.inspectionCode, raw: ins, type: ins.reportCode || 'Field inspection', location: ins.waterBodyName || 'Bhopal Waterbody', date: new Date(ins.createdAt).toLocaleDateString('en-IN'), status: formatEnum(ins.status), priority: formatEnum(ins.priority), initials: 'IN', color: colors[i % colors.length] }))
+      ? filteredInspections.map((ins: any, i: number) => ({ id: ins.inspectionCode, raw: ins, type: ins.reportCategory ? formatEnum(ins.reportCategory) : ins.reportCode || 'Field inspection', location: ins.reportLocationText || ins.waterBodyName || 'Field location', date: new Date(ins.assignmentDate || ins.createdAt).toLocaleDateString('en-IN'), status: formatEnum(ins.status), priority: formatEnum(ins.observedSeverity || ins.reportSeverity || ins.priority), initials: 'IN', color: colors[i % colors.length] }))
       : slug === 'actions' && actionsList.length > 0
         ? actionsList.map((a: any, i: number) => ({ id: a.actionCode, raw: a, type: a.title, location: a.responsibleTeam, date: new Date(a.createdAt).toLocaleDateString('en-IN'), status: formatEnum(a.status), priority: formatEnum(a.priority), initials: 'CA', color: colors[i % colors.length] }))
         : slug === 'notifications' && notificationsList.length > 0
@@ -947,6 +1161,7 @@ export function PortalPage() {
     else if (slug === 'inspections' || slug === 'history') openInspectionDetail(r.raw)
     else if (slug === 'actions') {
       setSelectedAction(r.raw); setActionNotes(r.raw.completionNotes || ''); setActionReviewNotes(r.raw.reviewNotes || '')
+      setActionLocationConfirmed(Boolean(r.raw.workLocationConfirmed))
       setActionAssignedOfficerId(r.raw.assignedOfficerId ? String(r.raw.assignedOfficerId) : '')
       setActionDueDate(r.raw.dueDate ? new Date(r.raw.dueDate).toISOString().slice(0, 16) : '')
       actionApi.getEvidence(r.raw.id).then((res) => setActionEvidence(res.data?.data ?? [])).catch((error) => {
@@ -964,6 +1179,17 @@ export function PortalPage() {
         showToast(r.raw.message)
       }
     }
+  }
+
+  const openRelatedAction = (item: any) => {
+    setSelectedAction(item)
+    setActionNotes(item.completionNotes || '')
+    setActionLocationConfirmed(Boolean(item.workLocationConfirmed))
+    setActionReviewNotes(item.reviewNotes || '')
+    setActionAssignedOfficerId(item.assignedOfficerId ? String(item.assignedOfficerId) : '')
+    setActionDueDate(item.dueDate ? new Date(item.dueDate).toISOString().slice(0, 16) : '')
+    actionApi.getEvidence(item.id).then((response) => setActionEvidence(response.data?.data ?? []))
+      .catch((error) => { setActionEvidence([]); showToast(apiErrorMessage(error, 'Action evidence could not be loaded.')) })
   }
 
   const handleCreateButton = () => {
@@ -1032,7 +1258,7 @@ export function PortalPage() {
                   <option value="CRITICAL">Critical</option>
                 </select>
               </label>
-              <label>Location<input required value={locationText} onChange={(e) => setLocationText(e.target.value)} placeholder="Lake, landmark or street" /></label>
+              <label>Location<input required value={locationText} onChange={(e) => { setLocationText(e.target.value); geocodedReportAddress.current = ''; setReportLocationConfirmed(false) }} placeholder="Lake, landmark or street" /></label>
               {waterBodies.length > 0 && (
                 <label>Nearest waterbody (optional)
                   <select value={waterBodyId} onChange={(e) => {
@@ -1045,9 +1271,9 @@ export function PortalPage() {
                   </select>
                 </label>
               )}
-              <label className="wide-field">What did you observe?<textarea required minLength={10} rows={4} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Describe what you saw, when it started, and any details that could help our team…" /></label>
+              <div className="wide-field"><div className="cleanup-label">What did you observe?</div><Suspense fallback={<div className="empty-state">Loading voice input…</div>}><SpeechDescription value={description} onChange={setDescription} disabled={submitting} /></Suspense></div>
               <div className="wide-field"><MediaCapture label="Photo or video evidence · up to 5 files" files={reportMedia} onChange={setReportMedia} allowVideo maxFiles={5} /></div>
-              <div className="wide-field"><div className="cleanup-label">Pin the report location</div><Suspense fallback={<div className="empty-state" role="status">Loading location map…</div>}><LocationPicker latitude={lat} longitude={lng} radiusKm={reportNearbyRadius} onRadiusChange={setReportNearbyRadius} onSelect={(latitude, longitude) => { setLat(latitude); setLng(longitude); setReportLocationConfirmed(false) }} onConfirm={() => setReportLocationConfirmed(true)} /></Suspense></div>
+              <div className="wide-field"><div className="cleanup-label">Pin the report location</div><Suspense fallback={<div className="empty-state" role="status">Loading location map…</div>}><LocationPicker latitude={lat} longitude={lng} radiusKm={reportNearbyRadius} onRadiusChange={setReportNearbyRadius} onSelect={(latitude, longitude) => { setLat(latitude); setLng(longitude); if (geocodedReportAddress.current && locationText === geocodedReportAddress.current) setLocationText(''); geocodedReportAddress.current = ''; setReportLocationConfirmed(false) }} onCurrentLocation={(latitude, longitude, address) => { geocodedReportAddress.current = address; setLat(latitude); setLng(longitude); setLocationText(address); setReportLocationConfirmed(true); showToast('Current location detected and synchronized successfully.') }} onConfirm={() => setReportLocationConfirmed(true)} /></Suspense></div>
             </div>
             <div className="form-actions">
               <span>Your contact details are kept private.</span>
@@ -1337,18 +1563,21 @@ export function PortalPage() {
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Status>{formatEnum(selectedReport.status)}</Status><button className="more-button" onClick={() => setSelectedReport(null)} aria-label="Close"><X size={17} /></button></div>
               </div>
               <p className="detail-description">{selectedReport.description}</p>
+              {!isStaff && selectedReport.status === 'RESOLVED' && <div className="cleanup-alert success" role="status">Pollution Issue Resolved Successfully</div>}
               {selectedReport.isIllustrative && <div className="demo-banner"><span>Illustrative demonstration record — not a citizen-submitted complaint.</span></div>}
+              <div className="report-detail-grid">
+                <div><span>Reported location</span><strong>{selectedReport.locationText}</strong><small>{selectedReport.latitude != null && selectedReport.longitude != null ? `${selectedReport.latitude.toFixed(6)}, ${selectedReport.longitude.toFixed(6)}` : 'Coordinates not provided'}</small></div>
+                <div><span>Category · Severity</span><strong>{formatEnum(selectedReport.category)} · {formatEnum(selectedReport.severity)}</strong></div>
+                <div><span>Submitted</span><strong>{new Date(selectedReport.createdAt).toLocaleString('en-IN')}</strong></div>
+                <div><span>Assigned field officer</span><strong>{selectedReport.assignedOfficerName || 'Unassigned'}</strong></div>
+                {isStaff && <div><span>Citizen</span><strong>{selectedReport.reporterName || 'Unavailable'}</strong><small>Reporter details shown according to existing staff access.</small></div>}
+              </div>
+              {selectedReport.resolutionSummary && <div className="surface impact-note"><strong>Resolution recommendation</strong><p>{selectedReport.resolutionSummary}</p><small>{selectedReport.resolutionRequestedByName ? `Submitted by ${selectedReport.resolutionRequestedByName}` : ''}{selectedReport.resolutionRequestedAt ? ` · ${new Date(selectedReport.resolutionRequestedAt).toLocaleString('en-IN')}` : ''}</small></div>}
+              {selectedReport.resolutionReviewStatus && <div className="cleanup-alert" role="status">Resolution review: {formatEnum(selectedReport.resolutionReviewStatus)}{selectedReport.resolutionReviewNotes ? ` · ${selectedReport.resolutionReviewNotes}` : ''}</div>}
+              {selectedReport.latitude != null && selectedReport.longitude != null && <Suspense fallback={<div className="empty-state">Loading report map…</div>}><LocationPreview latitude={Number(selectedReport.latitude)} longitude={Number(selectedReport.longitude)} /></Suspense>}
               {reportHistoryLoading && <div className="empty-state" role="status">Loading report details and status history…</div>}
               {reportHistoryError && <div className="empty-state" role="alert">{reportHistoryError}</div>}
-              {selectedReport.images?.length > 0 && (
-                <div className="evidence-strip">
-                  {selectedReport.images.map((img: any) => (
-                    <a key={img.id} href={`${API_BASE_URL}${img.url}`} target="_blank" rel="noreferrer" className="evidence-thumb">
-                      {String(img.contentType || '').startsWith('video/') ? <video src={`${API_BASE_URL}${img.url}`} controls aria-label={img.originalFileName} /> : <img src={`${API_BASE_URL}${img.url}`} alt={img.originalFileName} />}
-                    </a>
-                  ))}
-                </div>
-              )}
+              <ProtectedEvidenceStrip items={selectedReport.images || []} />
               {isStaff && (
                 <div className="detail-controls">
                   <div className="form-grid">
@@ -1358,16 +1587,21 @@ export function PortalPage() {
                         {officersList.map((o) => <option key={o.id} value={o.id}>{o.fullName}</option>)}
                       </select>
                     </label>}
+                    {isAdmin && selectedReport.status === 'INSPECTION_ASSIGNED' && <button type="button" className="button-secondary" disabled={reportActionPending || !assignOfficerId || Number(assignOfficerId) === Number(selectedReport.assignedOfficerId)} onClick={() => handleUpdateReportStatus('INSPECTION_ASSIGNED')}>Save reassignment</button>}
                     <label>Remarks<input value={statusRemarks} onChange={(e) => setStatusRemarks(e.target.value)} placeholder="Optional review note…" /></label>
                     {isAdmin && <label className="wide-field">Rejection reason (if rejecting)<input value={rejectionReason} onChange={(e) => setRejectionReason(e.target.value)} placeholder="Reason for rejection" /></label>}
                   </div>
                   <div className="action-btn-row">
-                    {isAdmin && selectedReport.status === 'SUBMITTED' && <button type="button" className="button-secondary" onClick={() => handleUpdateReportStatus('PENDING_REVIEW')}>Queue for review</button>}
-                    {isAdmin && selectedReport.status === 'PENDING_REVIEW' && <button type="button" className="button-primary" onClick={() => handleUpdateReportStatus('VERIFIED')}>Verify report</button>}
-                    {isAdmin && selectedReport.status === 'PENDING_REVIEW' && <button type="button" className="button-secondary" onClick={() => handleUpdateReportStatus('REJECTED')}>Reject</button>}
-                    {isAdmin && selectedReport.status === 'VERIFIED' && <button type="button" className="button-secondary" onClick={() => handleUpdateReportStatus('INSPECTION_ASSIGNED')}>Assign inspection</button>}
-                    {isStaff && selectedReport.status === 'INSPECTION_ASSIGNED' && <button type="button" className="button-soft" onClick={() => handleUpdateReportStatus('ACTION_IN_PROGRESS')}>Action in progress</button>}
-                    {isAdmin && selectedReport.status === 'ACTION_IN_PROGRESS' && <button type="button" className="button-primary" onClick={() => handleUpdateReportStatus('RESOLVED')}>Mark resolved</button>}
+                    {isAdmin && selectedReport.status === 'SUBMITTED' && <button type="button" className="button-secondary" disabled={reportActionPending} onClick={() => handleUpdateReportStatus('PENDING_REVIEW')}>Queue for review</button>}
+                    {isAdmin && selectedReport.status === 'PENDING_REVIEW' && <button type="button" className="button-primary" disabled={reportActionPending} onClick={() => handleUpdateReportStatus('VERIFIED')}>Verify report</button>}
+                    {isAdmin && selectedReport.status === 'PENDING_REVIEW' && <button type="button" className="button-secondary" disabled={reportActionPending} onClick={() => handleUpdateReportStatus('REJECTED')}>Reject</button>}
+                    {isAdmin && selectedReport.status === 'VERIFIED' && <button type="button" className="button-secondary" disabled={reportActionPending || !assignOfficerId} onClick={() => handleUpdateReportStatus('INSPECTION_ASSIGNED')}>Assign inspection</button>}
+                    {isAdmin && selectedReport.status === 'ACTION_IN_PROGRESS' && selectedReport.resolutionReviewStatus === 'REQUESTED' && <>
+                      <label className="wide-field">Resolution review notes (required to return for follow-up)<textarea rows={2} minLength={5} value={resolutionReviewNotes} onChange={(event) => setResolutionReviewNotes(event.target.value)} /></label>
+                      <button type="button" className="button-secondary" disabled={resolutionPending || !resolutionReviewNotes.trim()} onClick={() => void rejectIssueResolution()}>{resolutionPending ? 'Saving…' : 'Return for follow-up'}</button>
+                      <button type="button" className="button-primary" disabled={resolutionPending || !resolutionSummary.trim()} onClick={() => void approveIssueResolution()}>{resolutionPending ? 'Approving…' : 'Approve resolution · Mark Issue as Resolved'}</button>
+                    </>}
+                    {isAdmin && selectedReport.status === 'ACTION_IN_PROGRESS' && selectedReport.resolutionReviewStatus !== 'REQUESTED' && <span>Awaiting the assigned Field Officer’s resolution recommendation.</span>}
                   </div>
                 </div>
               )}
@@ -1382,29 +1616,35 @@ export function PortalPage() {
                   ))}
                 </div>
               )}
+              {(reportRelatedInspections.length > 0 || reportRelatedActions.length > 0) && <div className="report-related-activity">
+                <strong>Related field activity</strong>
+                {reportRelatedInspections.map((item: any) => <div key={`inspection-${item.id}`}><span>Inspection · {item.inspectionCode || `#${item.id}`}</span><small>{formatEnum(item.status)} · {item.assignedOfficerName || 'Unassigned'}{item.findings ? ` · ${item.findings}` : ''}</small><button type="button" className="speech-text-action" onClick={() => void openInspectionDetail(item)}>View inspection</button></div>)}
+                {reportRelatedActions.map((item: any) => <div key={`action-${item.id}`}><span>Corrective action · {item.actionCode || `#${item.id}`}</span><small>{formatEnum(item.status)} · {item.title || item.description}</small><button type="button" className="speech-text-action" onClick={() => openRelatedAction(item)}>Track corrective action</button></div>)}
+              </div>}
             </section>
           )}
 
           {selectedInspection && (
-            <section className="surface detail-panel">
+            <section className="surface detail-panel" ref={selectedInspectionPanel} tabIndex={-1} aria-label="Inspection workflow details">
               <div className="card-head">
                 <div><h3>{selectedInspection.inspectionCode} · {selectedInspection.waterBodyName || 'Field inspection'}</h3><p>Assigned to {selectedInspection.assignedOfficerName} · {selectedInspection.reportCode || 'Direct inspection'}</p></div>
-                <button className="more-button" onClick={() => setSelectedInspection(null)} aria-label="Close"><X size={17} /></button>
+                <button className="more-button" onClick={closeInspectionDetail} aria-label="Close inspection details"><X size={17} /></button>
               </div>
+              <div className="inspection-workflow-steps" aria-label="Inspection workflow progress">
+                {[
+                  ['Inspection Assigned', true], ['Inspection Started', Boolean(selectedInspection.startedAt)],
+                  ['Findings Submitted', ['READY_FOR_REVIEW','COMPLETED','APPROVED','CLOSED'].includes(selectedInspection.status)], ['Inspection Approved', ['APPROVED','CLOSED'].includes(selectedInspection.status)],
+                  ...(selectedInspection.correctiveActionRequired ? [['Corrective Action', inspectionActions.some((action) => action.status === 'APPROVED')]] : []),
+                  ['Resolution Requested', Boolean(selectedInspection.resolutionRequestedAt)], ['Issue Resolved', selectedInspection.reportStatus === 'RESOLVED'],
+                ].map(([label, complete]: any, index) => <span key={label} className={complete ? 'workflow-step complete' : 'workflow-step'}><i>{complete ? '✓' : index + 1}</i>{label}</span>)}
+              </div>
+              {inspectionSaveError && <div className="cleanup-alert error" role="alert">{inspectionSaveError}</div>}
               <p className="detail-description">{selectedInspection.instructions || 'No special instructions were supplied.'} · Scheduled {selectedInspection.scheduledAt ? new Date(selectedInspection.scheduledAt).toLocaleString('en-IN') : 'not set'} · Deadline {selectedInspection.deadline ? new Date(selectedInspection.deadline).toLocaleString('en-IN') : 'not set'} · Location {selectedInspection.latitude != null && selectedInspection.longitude != null ? <><a href={`https://www.openstreetmap.org/?mlat=${selectedInspection.latitude}&mlon=${selectedInspection.longitude}#map=16/${selectedInspection.latitude}/${selectedInspection.longitude}`} target="_blank" rel="noreferrer">Open assigned coordinates</a> ({selectedInspection.latitude}, {selectedInspection.longitude})</> : 'not provided'}</p>
-              {inspectionEvidence.length > 0 && (
-                <div className="evidence-strip">
-                  {inspectionEvidence.map((img: any) => (
-                    <a key={img.id} href={`${API_BASE_URL}${img.url}`} target="_blank" rel="noreferrer" className="evidence-thumb">
-                      {String(img.contentType || '').startsWith('video/') ? <video src={`${API_BASE_URL}${img.url}`} controls aria-label={img.originalFileName} /> : <img src={`${API_BASE_URL}${img.url}`} alt={img.originalFileName} />}
-                    </a>
-                  ))}
-                </div>
-              )}
-              {isStaff && (
+              <ProtectedEvidenceStrip items={inspectionEvidence || []} />
+              {isStaff && (isAdmin || ['ASSIGNED','IN_PROGRESS','INFO_REQUESTED'].includes(selectedInspection.status)) && (
                 <form onSubmit={handleUpdateInspection} className="detail-controls">
-                  <div className="form-grid">
-                    <label>Status
+                  {(isAdmin || selectedInspection.status !== 'ASSIGNED') && <div className="form-grid">
+                    {isAdmin && <label>Status
                       <select value={inspStatus} onChange={(e) => setInspStatus(e.target.value)}>
                         <option value="">Keep current status</option>
                         {isAdmin && selectedInspection.status === 'ASSIGNED' && <option value="CANCELLED">Cancel inspection</option>}
@@ -1415,7 +1655,7 @@ export function PortalPage() {
                         {!isAdmin && selectedInspection.status === 'IN_PROGRESS' && <option value="READY_FOR_REVIEW">Submit findings for review</option>}
                         {!isAdmin && selectedInspection.status === 'INFO_REQUESTED' && <option value="IN_PROGRESS">Resume requested work</option>}
                       </select>
-                    </label>
+                    </label>}
                     {isAdmin && <label>Reassign officer<select value={newInspOfficerId} onChange={(e) => setNewInspOfficerId(e.target.value)}>{officersList.map((o) => <option key={o.id} value={o.id}>{o.fullName}</option>)}</select></label>}
                     {isAdmin && <label>Reschedule<input type="datetime-local" value={newInspScheduledAt} onChange={(e) => setNewInspScheduledAt(e.target.value)} /></label>}
                     {isAdmin && <label>Deadline<input type="datetime-local" value={newInspDeadline} onChange={(e) => setNewInspDeadline(e.target.value)} /></label>}
@@ -1423,16 +1663,43 @@ export function PortalPage() {
                     {isAdmin && <label className="wide-field">Instructions<textarea rows={2} value={inspectionInstructions} onChange={(e) => setInspectionInstructions(e.target.value)} /></label>}
                     <div className="wide-field"><MediaCapture label="Inspection evidence · up to 5 images or videos" files={evidenceFiles} onChange={setEvidenceFiles} allowVideo maxFiles={5} /></div>
                     <div className="wide-field"><div className="cleanup-label">Inspection location</div><Suspense fallback={<div className="empty-state" role="status">Loading location map…</div>}><LocationPicker latitude={inspectionLatitude} longitude={inspectionLongitude} radiusKm={inspectionNearbyRadius} onRadiusChange={setInspectionNearbyRadius} onSelect={(latitude, longitude) => { setInspectionLatitude(latitude); setInspectionLongitude(longitude); setInspectionLocationChanged(true); setInspectionLocationConfirmed(false) }} onConfirm={() => { if (inspectionLatitude !== null && inspectionLongitude !== null) setInspectionLocationConfirmed(true) }} /></Suspense></div>
-                    <label className="wide-field">Field findings<textarea rows={2} value={inspFindings} onChange={(e) => setInspFindings(e.target.value)} placeholder="Observations from site visit…" /></label>
+                    {!isAdmin && <label>Inspection date &amp; time<input type="datetime-local" value={inspInspectionAt} onChange={(e) => setInspInspectionAt(e.target.value)} /></label>}
+                    {!isAdmin && <label>Observed severity<select required value={inspObservedSeverity} onChange={(e) => setInspObservedSeverity(e.target.value)}><option value="">Choose severity</option>{['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map((value) => <option key={value} value={value}>{formatEnum(value)}</option>)}</select></label>}
+                    <label className="wide-field">Observed pollution condition &amp; findings<textarea required minLength={10} rows={3} value={inspFindings} onChange={(e) => setInspFindings(e.target.value)} placeholder="Describe the observed pollution condition and field findings…" /></label>
+                    <label className="wide-field">Additional observations<textarea rows={2} value={inspAdditionalObservations} onChange={(e) => setInspAdditionalObservations(e.target.value)} placeholder="Other observations, context or access notes…" /></label>
                     <label className="wide-field">Recommended action<textarea rows={2} value={inspRecAction} onChange={(e) => setInspRecAction(e.target.value)} placeholder="Suggested remediation…" /></label>
+                    {!isAdmin && <label>Corrective action required?<select required value={inspActionRequired} onChange={(e) => setInspActionRequired(e.target.value)}><option value="">Choose yes or no</option><option value="true">Yes, work is required</option><option value="false">No, issue was addressed / no work needed</option></select></label>}
+                    {!isAdmin && inspActionRequired === 'false' && <label className="wide-field">Why is no corrective action needed?<textarea required minLength={10} rows={2} value={inspResolutionJustification} onChange={(e) => setInspResolutionJustification(e.target.value)} placeholder="Explain the confirmed final condition…" /></label>}
                     {isAdmin && <label className="wide-field">Review notes / information requested<textarea rows={2} value={inspReviewNotes} onChange={(e) => setInspReviewNotes(e.target.value)} placeholder="Authority review notes" /></label>}
-                  </div>
+                  </div>}
                   <div className="form-actions">
-                    <span>Updates inspection &amp; uploads evidence.</span>
-                    <button className="button-primary" type="submit">Save inspection</button>
+                    <span>Findings are saved separately from final issue resolution.</span>
+                    {!isAdmin && selectedInspection.status === 'ASSIGNED' && <button type="button" className="button-secondary" disabled={inspectionSaving} onClick={() => void saveInspection('IN_PROGRESS')}>Start Inspection</button>}
+                    {!isAdmin && selectedInspection.status === 'INFO_REQUESTED' && <button type="button" className="button-secondary" disabled={inspectionSaving} onClick={() => void saveInspection('IN_PROGRESS')}>Resume Inspection</button>}
+                    {!isAdmin && selectedInspection.status !== 'ASSIGNED' && <button type="submit" className="button-secondary" disabled={inspectionSaving}>{inspectionSaving ? 'Saving…' : 'Save Inspection Findings'}</button>}
+                    {!isAdmin && selectedInspection.status === 'IN_PROGRESS' && <button type="button" className="button-primary" disabled={inspectionSaving || !inspFindings.trim() || !inspObservedSeverity || inspActionRequired === '' || (inspActionRequired === 'false' && !inspResolutionJustification.trim()) || (inspActionRequired === 'true' && !inspRecAction.trim()) || (inspectionEvidence.length === 0 && evidenceFiles.length === 0)} onClick={() => void saveInspection('READY_FOR_REVIEW')}>{inspectionSaving ? 'Submitting…' : 'Complete Inspection'}</button>}
+                    {isAdmin && <button className="button-primary" type="submit" disabled={inspectionSaving}>{inspectionSaving ? 'Saving…' : 'Save inspection review'}</button>}
                   </div>
                 </form>
               )}
+              {selectedInspection.reportId && <div className="report-related-activity"><strong>Pollution report #{selectedInspection.reportId} · {selectedInspection.reportCode}</strong>
+                <p>{selectedInspection.reportDescription || 'Report description unavailable'} · {selectedInspection.reportLocationText || 'Location not provided'}</p>
+                <div className="metric-row"><span>Category</span><strong>{selectedInspection.reportCategory ? formatEnum(selectedInspection.reportCategory) : '—'}</strong></div>
+                <div className="metric-row"><span>Reported severity</span><strong>{selectedInspection.reportSeverity ? formatEnum(selectedInspection.reportSeverity) : '—'}</strong></div>
+                <div className="metric-row"><span>Inspection started</span><strong>{selectedInspection.startedAt ? new Date(selectedInspection.startedAt).toLocaleString('en-IN') : 'Not started'}</strong></div>
+                <div className="metric-row"><span>Inspection progress</span><strong>{selectedInspection.status === 'ASSIGNED' ? 'Assignment received' : selectedInspection.status === 'IN_PROGRESS' ? 'Inspection in progress' : selectedInspection.status === 'READY_FOR_REVIEW' ? 'Findings submitted · awaiting Admin review' : formatEnum(selectedInspection.status)}</strong></div>
+                <div className="metric-row"><span>Pollution report status</span><strong>{selectedInspection.reportStatus ? formatEnum(selectedInspection.reportStatus) : 'No linked report'}</strong></div>
+                {inspectionActions.map((action) => <div key={action.id}><span>Corrective action #{action.id} · {action.title}</span><small>{action.description} · {formatEnum(action.status)} · Deadline {action.dueDate ? new Date(action.dueDate).toLocaleString('en-IN') : 'not set'}</small><button type="button" className="speech-text-action" onClick={() => openRelatedAction(action)}>Open corrective action</button></div>)}
+              </div>}
+              {!isAdmin && selectedInspection.reportId && selectedInspection.resolutionReviewStatus === 'REQUESTED' && <div className="cleanup-alert" role="status">Awaiting resolution review. The pollution report remains {formatEnum(selectedInspection.reportStatus || 'ACTION_IN_PROGRESS')} until Admin approval.</div>}
+              {!isAdmin && selectedInspection.reportId && selectedInspection.resolutionReviewStatus === 'REJECTED' && <div className="cleanup-alert error" role="status">Resolution returned for follow-up{selectedInspection.resolutionReviewNotes ? `: ${selectedInspection.resolutionReviewNotes}` : '.'}</div>}
+              {!isAdmin && selectedInspection.reportId && selectedInspection.reportStatus === 'RESOLVED' && <div className="cleanup-alert" role="status">Resolution approved · this issue is resolved.</div>}
+              {!isAdmin && selectedInspection.reportId && selectedInspection.status === 'APPROVED' && ['','REJECTED'].includes(selectedInspection.resolutionReviewStatus || '') && selectedInspection.reportStatus !== 'RESOLVED' && <div className="detail-controls">
+                <label>Resolution summary<textarea minLength={10} required value={resolutionSummary} onChange={(event) => setResolutionSummary(event.target.value)} placeholder="Summarize verified work and the final condition at the reported location." rows={3} /></label>
+                {selectedInspection.correctiveActionRequired && !inspectionActions.some((action) => action.status === 'APPROVED') && <p className="workflow-explanation">Complete and receive Admin approval for the required corrective action before requesting resolution.</p>}
+                <button type="button" className="button-primary" disabled={resolutionPending || !resolutionSummary.trim() || Boolean(selectedInspection.correctiveActionRequired && (!inspectionActions.length || inspectionActions.some((action) => action.status !== 'APPROVED')))} onClick={() => void submitResolutionRequest()}>{resolutionPending ? 'Submitting…' : 'Request Issue Resolution'}</button>
+              </div>}
+              {!isAdmin && selectedInspection.reportId && selectedInspection.status !== 'APPROVED' && selectedInspection.resolutionReviewStatus !== 'REQUESTED' && selectedInspection.reportStatus !== 'RESOLVED' && <p className="workflow-explanation">Issue resolution becomes available after Admin approves the submitted inspection findings{selectedInspection.correctiveActionRequired ? ' and any required corrective action' : ''}.</p>}
             </section>
           )}
 
@@ -1445,12 +1712,13 @@ export function PortalPage() {
               <p className="detail-description">{selectedAction.description}</p>
               <p className="detail-description">Assigned to {selectedAction.assignedOfficerName || 'Unassigned'} · Due {selectedAction.dueDate ? new Date(selectedAction.dueDate).toLocaleString('en-IN') : 'not set'}</p>
               {selectedActionLocation?.latitude != null && selectedActionLocation?.longitude != null && <p className="detail-description">Linked work location: <a href={`https://www.openstreetmap.org/?mlat=${selectedActionLocation.latitude}&mlon=${selectedActionLocation.longitude}#map=16/${selectedActionLocation.latitude}/${selectedActionLocation.longitude}`} target="_blank" rel="noreferrer">Open map</a> ({selectedActionLocation.latitude.toFixed(6)}, {selectedActionLocation.longitude.toFixed(6)})</p>}
-              {actionEvidence.length > 0 && <div className="evidence-strip">{actionEvidence.map((img: any) => <a key={img.id} href={`${API_BASE_URL}${img.url}`} target="_blank" rel="noreferrer" className="evidence-thumb">{String(img.contentType || '').startsWith('video/') ? <video src={`${API_BASE_URL}${img.url}`} controls aria-label={img.originalFileName} /> : <img src={`${API_BASE_URL}${img.url}`} alt={img.originalFileName} />}</a>)}</div>}
+              <ProtectedEvidenceStrip items={actionEvidence || []} />
               {isStaff && (
                 <div className="detail-controls">
                   <div className="form-grid">
                     <label className="wide-field">Completion notes<input value={actionNotes} onChange={(e) => setActionNotes(e.target.value)} placeholder="Summary of completed work…" /></label>
                     <div className="wide-field"><MediaCapture label="Corrective-action evidence · up to 5 images or videos" files={actionEvidenceFiles} onChange={setActionEvidenceFiles} allowVideo maxFiles={5} /></div>
+                    {!isAdmin && selectedAction.status === 'IN_PROGRESS' && <label className="wide-field"><input type="checkbox" checked={actionLocationConfirmed} onChange={(event) => setActionLocationConfirmed(event.target.checked)} /> I confirm the corrective work was completed at the linked report / inspection location.</label>}
                     <button type="button" className="button-secondary" disabled={!actionEvidenceFiles.length} onClick={handleActionEvidenceUpload}>Upload evidence</button>
                     {isAdmin && <><label>Assigned officer<select value={actionAssignedOfficerId} onChange={(e) => setActionAssignedOfficerId(e.target.value)}>{officersList.map((o) => <option key={o.id} value={o.id}>{o.fullName}</option>)}</select></label><label>Due date<input type="datetime-local" value={actionDueDate} onChange={(e) => setActionDueDate(e.target.value)} /></label><button type="button" className="button-secondary" onClick={saveActionAssignment}>Save assignment</button></>}
                     {!isAdmin && <><label>Requested extension<input type="datetime-local" value={extensionDate} onChange={(e) => setExtensionDate(e.target.value)} /></label><label className="wide-field">Extension reason<input value={extensionReason} onChange={(e) => setExtensionReason(e.target.value)} /></label><button type="button" className="button-secondary" onClick={submitExtensionRequest}>Request extension</button></>}
@@ -1496,16 +1764,24 @@ export function PortalPage() {
             </section>
           )}
 
+          {slug === 'reports' && isAdmin && <section className="report-summary-section" aria-label="Report overview">
+            {reportSummaryError && <div className="empty-state" role="alert">{reportSummaryError} <button className="button-secondary" onClick={() => setReportSummaryRetry((value) => value + 1)}>Retry</button></div>}
+            <div className="report-summary-grid">
+              {([['Total Reports', 'total'], ['Pending Reports', 'pending'], ['Under Inspection', 'inspection'], ['In Progress', 'inProgress'], ['Resolved Reports', 'resolved'], ['High-Priority Reports', 'highPriority']] as const).map(([label, key]) => <div className="surface report-summary-card" key={key}><span>{label}</span><strong>{reportSummaryLoading ? '…' : reportSummary ? reportSummary[key] : '—'}</strong></div>)}
+            </div>
+          </section>}
           <div className="dashboard-grid lower-row">
             {slug === 'reports' && (
               <section className="surface form-panel detail-panel report-filters" style={{ gridColumn: '1 / -1' }}>
                 <div className="card-head"><div><h3>{isAdmin ? 'All citizen reports' : userRole === 'FIELD_OFFICER' ? 'Reports assigned to your work' : 'My reports'}</h3><p>Filters apply to persisted reports returned by the API.</p></div></div>
                 <div className="form-grid">
+                  <label className="wide-field">Search reports<input type="search" value={reportSearchInput} onChange={(e) => setReportSearchInput(e.target.value)} placeholder="Report ID, location or description" /></label>
                   <label>Status<select value={reportStatusFilter} onChange={(e) => { setReportsPage(0); setReportStatusFilter(e.target.value) }}><option value="">All statuses</option>{['SUBMITTED','PENDING_REVIEW','VERIFIED','REJECTED','INSPECTION_ASSIGNED','ACTION_IN_PROGRESS','RESOLVED'].map((x) => <option key={x} value={x}>{formatEnum(x)}</option>)}</select></label>
                   <label>Category<select value={reportCategoryFilter} onChange={(e) => { setReportsPage(0); setReportCategoryFilter(e.target.value) }}><option value="">All categories</option>{Object.values(categoryToEnum).map((x) => <option key={x} value={x}>{formatEnum(x)}</option>)}</select></label>
                   <label>Severity<select value={reportSeverityFilter} onChange={(e) => { setReportsPage(0); setReportSeverityFilter(e.target.value) }}><option value="">All severity</option>{['LOW','MEDIUM','HIGH','CRITICAL'].map((x) => <option key={x} value={x}>{formatEnum(x)}</option>)}</select></label>
                   <label>From date<input type="date" value={reportFromDate} onChange={(e) => { setReportsPage(0); setReportFromDate(e.target.value) }} /></label>
                   <label>To date<input type="date" value={reportToDate} onChange={(e) => { setReportsPage(0); setReportToDate(e.target.value) }} /></label>
+                  <label>Sort by<select value={reportSort} onChange={(e) => { setReportsPage(0); setReportSort(e.target.value) }}><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="priority">Highest priority</option></select></label>
                 </div>
               </section>
             )}
@@ -1520,29 +1796,61 @@ export function PortalPage() {
                 <label className="table-search"><Search size={15} /><input value={usersSearchInput} onChange={(e) => setUsersSearchInput(e.target.value)} placeholder="Search users by name or email" /></label>
                 <label>Role <select value={usersRoleFilter} onChange={(e) => { setUsersPage(0); setUsersRoleFilter(e.target.value) }}><option value="">All roles</option><option value="ADMIN">Admin</option><option value="CITIZEN">Citizen</option><option value="FIELD_OFFICER">Field officer</option></select></label>
               </div>}
+              {slug === 'inspections' && <div className="table-tools" aria-label="Inspection filters">
+                <label>Assigned inspections <select value={inspectionFilter} onChange={(event) => setInspectionFilter(event.target.value)}><option value="ALL">All Assigned</option><option value="PENDING">Pending</option><option value="IN_PROGRESS">In Progress</option><option value="COMPLETED">Completed</option><option value="OVERDUE">Overdue</option></select></label>
+                <span>{filteredInspections.length} inspection(s) on this page</span>
+              </div>}
               <div className="table-scroll">
                 <table>
-                  <thead><tr><th>RECORD</th><th>LOCATION</th><th>STATUS</th><th>PRIORITY</th><th></th></tr></thead>
+                  <thead><tr>{slug === 'reports' ? <>
+                    <th>REPORT</th><th>CATEGORY</th><th>ISSUE</th><th>LOCATION</th><th>SEVERITY</th><th>SUBMITTED</th><th>STATUS</th>{isAdmin && <th>OFFICER</th>}<th>ACTION</th>
+                  </> : slug === 'inspections' ? <>
+                    <th>INSPECTION / REPORT</th><th>POLLUTION / DESCRIPTION</th><th>LOCATION</th><th>SEVERITY</th><th>ASSIGNED / DEADLINE</th><th>STATUS</th><th>ACTION</th>
+                  </> : <>
+                    <th>RECORD</th><th>LOCATION</th><th>STATUS</th><th>PRIORITY</th><th></th>
+                  </>}</tr></thead>
                   <tbody>
                     {tableRows.map((r: any) => (
                       <tr key={r.id} onClick={() => handleRowOpen(r)} style={{ cursor: 'pointer' }}>
-                        <td><div className="report-cell"><span className={`report-avatar ${r.color}`}>{r.initials}</span><div><strong>{r.type}</strong><small>{r.id} · {r.date}{slug === 'reports' && r.raw?.isIllustrative ? ' · Illustrative demo' : ''}</small></div></div></td>
-                        <td className="location-cell">{r.location}</td>
-                        <td><Status>{r.status}</Status></td>
-                        <td><span className={`priority priority-${r.priority.toLowerCase()}`}><i />{r.priority}</span></td>
-                        <td><button className="more-button" onClick={(e) => { e.stopPropagation(); handleRowOpen(r) }} aria-label="Open record"><ChevronRight size={16} /></button></td>
+                        {slug === 'reports' ? <>
+                          <td><strong>{r.raw.reportCode}</strong><small className="table-subline">#{r.raw.id}</small></td>
+                          <td>{formatEnum(r.raw.category)}</td>
+                          <td className="report-issue-cell">{r.raw.description}</td>
+                          <td className="location-cell">{r.raw.locationText}</td>
+                          <td><span className={`priority priority-${String(r.raw.severity).toLowerCase()}`}><i />{formatEnum(r.raw.severity)}</span></td>
+                          <td>{new Date(r.raw.createdAt).toLocaleDateString('en-IN')}</td>
+                          <td><Status>{formatEnum(r.raw.status)}</Status></td>
+                          {isAdmin && <td>{r.raw.assignedOfficerName || 'Unassigned'}</td>}
+                          <td><button className="button-secondary report-view-action" onClick={(e) => { e.stopPropagation(); handleRowOpen(r) }}>View details <ChevronRight size={14} /></button></td>
+                        </> : slug === 'inspections' ? <>
+                          <td><strong>{r.raw.inspectionCode}</strong><small className="table-subline">Report {r.raw.reportCode ? `${r.raw.reportCode} · #${r.raw.reportId}` : 'not linked'}</small></td>
+                          <td>{r.type}<small className="table-subline">{r.raw.reportDescription || 'Direct waterbody inspection'}</small></td>
+                          <td className="location-cell">{r.raw.reportLocationText || r.raw.waterBodyName || 'Field location'}</td>
+                          <td>{r.priority}</td>
+                          <td>{new Date(r.raw.assignmentDate || r.raw.createdAt).toLocaleDateString('en-IN')}<small className="table-subline">Due {r.raw.deadline ? new Date(r.raw.deadline).toLocaleDateString('en-IN') : 'not set'}</small></td>
+                          <td><Status>{r.status}</Status></td>
+                          <td><button className="button-secondary report-view-action" onClick={(e) => { e.stopPropagation(); handleRowOpen(r) }}>{isAdmin ? 'Review' : 'Open inspection'} <ChevronRight size={14} /></button></td>
+                        </> : <>
+                          <td><div className="report-cell"><span className={`report-avatar ${r.color}`}>{r.initials}</span><div><strong>{r.type}</strong><small>{r.id} · {r.date}</small></div></div></td>
+                          <td className="location-cell">{r.location}</td>
+                          <td><Status>{r.status}</Status></td>
+                          <td><span className={`priority priority-${r.priority.toLowerCase()}`}><i />{r.priority}</span></td>
+                          <td><button className="more-button" onClick={(e) => { e.stopPropagation(); handleRowOpen(r) }} aria-label="Open record"><ChevronRight size={16} /></button></td>
+                        </>}
                       </tr>
                     ))}
+                    {slug === 'reports' && reportsLoading && tableRows.length === 0 && Array.from({ length: 5 }, (_, index) => <tr className="report-skeleton-row" key={`skeleton-${index}`} aria-hidden="true"><td colSpan={isAdmin ? 9 : 8}><span /><span /><span /></td></tr>)}
                   </tbody>
                 </table>
                 {slug === 'reports' && reportsLoading && <div className="empty-state" role="status">Loading reports…</div>}
-                {slug === 'reports' && reportsError && <div className="empty-state" role="alert">{reportsError}</div>}
+                {slug === 'reports' && reportsError && <div className="empty-state" role="alert">{reportsError}<br /><button className="button-secondary" onClick={() => setReportsRetry((value) => value + 1)}>Retry</button></div>}
                 {['inspections','history','actions','notifications'].includes(slug) && queueLoading && <div className="empty-state" role="status">Loading {heading.toLowerCase()}…</div>}
                 {['inspections','history','actions','notifications'].includes(slug) && queueError && <div className="empty-state" role="alert">{queueError}</div>}
                 {slug === 'users' && usersLoading && <div className="empty-state" role="status">Loading users…</div>}
                 {slug === 'users' && usersError && <div className="empty-state" role="alert">{usersError}<br /><button className="button-secondary" onClick={() => setUsersRetry((value) => value + 1)}>Retry</button></div>}
                 {tableRows.length === 0 && !reportsLoading && !reportsError && !queueLoading && !queueError && !(slug === 'users' && (usersLoading || usersError)) && <div className="empty-state">{slug === 'reports' ? 'No reports match these filters.' : `No records found in ${heading.toLowerCase()}.`}</div>}
               </div>
+              {slug === 'inspections' && <div className="table-footer" aria-label="Inspection pages"><span>Showing {Math.min(inspectionPage * 25 + 1, inspectionsList.length)}–{inspectionPage * 25 + inspectionsList.length} on page {inspectionPage + 1}</span><div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><button className="pagination-arrow" aria-label="Previous inspection page" disabled={inspectionPage === 0 || queueLoading} onClick={() => setInspectionPage((page) => Math.max(0, page - 1))}><ChevronRight size={15} style={{ transform: 'rotate(180deg)' }} /></button><span>Page {inspectionPage + 1} of {Math.max(1, inspectionTotalPages)}</span><button className="pagination-arrow" aria-label="Next inspection page" disabled={inspectionPage + 1 >= inspectionTotalPages || queueLoading} onClick={() => setInspectionPage((page) => page + 1)}><ChevronRight size={15} /></button></div></div>}
               {slug === 'reports' && reportsTotalElements > 0 && (
                 <div className="table-footer" aria-label="Report pages">
                   <span>Showing {reportsPage * 25 + 1}–{Math.min((reportsPage + 1) * 25, reportsTotalElements)} of {reportsTotalElements}</span>

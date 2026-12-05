@@ -4,6 +4,8 @@ import { AppShell } from './components/AppShell'
 import { DashboardPage, PortalPage } from './components/Dashboard'
 import { LandingPage, AuthPage } from './components/PublicPages'
 import { CleanupReviewPage, CleanupSubmissionPage, MyCleanupsPage, RewardsHistoryPage } from './components/Cleanup'
+import { AdminResolutionReviewPage, OfficerInspectionDetailPage, OfficerInspectionsPage } from './components/OfficerInspections'
+import InsightsDashboard from './components/InsightsDashboard'
 import { authApi, getStoredUser, isLoggedIn } from './api'
 
 function RequireAuth({ children }: { children: ReactNode }) {
@@ -37,12 +39,18 @@ function RequireRoleSection({ children }: { children: ReactNode }) {
   const role = getStoredUser()?.role
   const allowed: Record<string, string[]> = {
     CITIZEN: ['map', 'report', 'reports', 'cleanup', 'cleanups', 'rewards', 'notifications', 'profile'],
-    FIELD_OFFICER: ['map', 'reports', 'inspections', 'history', 'actions', 'cleanup-review', 'notifications', 'profile'],
-    ADMIN: ['map', 'report', 'reports', 'hotspots', 'water-quality', 'inspections', 'history', 'actions', 'analytics', 'users', 'cleanup-review', 'notifications', 'profile'],
+    FIELD_OFFICER: ['map', 'reports', 'inspections', 'history', 'actions', 'cleanup-review', 'notifications', 'profile', 'insights'],
+    ADMIN: ['map', 'report', 'reports', 'hotspots', 'water-quality', 'inspections', 'resolution-review', 'history', 'actions', 'analytics', 'users', 'cleanup-review', 'notifications', 'profile', 'insights'],
   }
   return section === '' || (role && allowed[role]?.includes(section))
     ? <>{children}</>
     : <Navigate to="/app" replace />
+}
+
+function RequireWorkflowRole({ role, children }: { role: 'ADMIN' | 'FIELD_OFFICER'; children: ReactNode }) {
+  const current = getStoredUser()?.role
+  if (current !== role) return <Navigate to="/app" replace />
+  return <>{children}</>
 }
 
 function RoleDashboard({ role }: { role: 'CITIZEN' | 'FIELD_OFFICER' | 'ADMIN' }) {
@@ -68,6 +76,10 @@ export default function App() {
       <Route path="cleanups" element={<RequireRoleSection><MyCleanupsPage /></RequireRoleSection>} />
       <Route path="rewards" element={<RequireRoleSection><RewardsHistoryPage /></RequireRoleSection>} />
       <Route path="cleanup-review" element={<RequireRoleSection><CleanupReviewPage /></RequireRoleSection>} />
+      <Route path="inspections" element={<RequireRoleSection>{getStoredUser()?.role === 'FIELD_OFFICER' ? <OfficerInspectionsPage /> : <PortalPage />}</RequireRoleSection>} />
+      <Route path="inspections/:inspectionId" element={<RequireWorkflowRole role="FIELD_OFFICER"><OfficerInspectionDetailPage /></RequireWorkflowRole>} />
+      <Route path="resolution-review" element={<RequireWorkflowRole role="ADMIN"><AdminResolutionReviewPage /></RequireWorkflowRole>} />
+      <Route path="insights" element={<RequireRoleSection><InsightsDashboard /></RequireRoleSection>} />
       <Route path=":section" element={<RequireRoleSection><PortalPage /></RequireRoleSection>} />
       <Route path="*" element={<Navigate to="/app" replace />} />
     </Route>

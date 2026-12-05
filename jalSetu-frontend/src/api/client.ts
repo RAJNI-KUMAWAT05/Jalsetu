@@ -51,7 +51,12 @@ export default api
 export function apiErrorMessage(error: unknown, fallback: string): string {
   if (axios.isAxiosError(error)) {
     const data = error.response?.data
-    if (typeof data?.message === 'string' && data.message.trim()) return data.message
+    if (typeof data?.message === 'string' && data.message.trim()) {
+      if (data.message === 'An unexpected error occurred' && error.response?.status) {
+        return `${error.config?.url || 'API request'} returned HTTP ${error.response.status}: ${data.message}`
+      }
+      return data.message
+    }
     if (data?.data && typeof data.data === 'object') {
       const messages = Object.values(data.data).filter((value): value is string => typeof value === 'string')
       if (messages.length) return messages.join(' ')

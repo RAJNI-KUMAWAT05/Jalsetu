@@ -65,6 +65,9 @@ public class InspectionService {
         if (req.getReportId() != null) {
             report = reportRepository.findById(req.getReportId())
                     .orElseThrow(() -> new ResourceNotFoundException("Report not found"));
+            if (report.getStatus() != ReportStatus.VERIFIED && report.getStatus() != ReportStatus.INSPECTION_ASSIGNED) {
+                throw new BadRequestException("Inspections can only be assigned to verified or already assigned reports");
+            }
         }
         WaterBody wb = null;
         if (req.getWaterBodyId() != null) {
@@ -95,13 +98,24 @@ public class InspectionService {
 
         insp = inspectionRepository.save(insp);
 
-        if (report != null && report.getStatus() == ReportStatus.VERIFIED) {
-            String prev = report.getStatus().name();
+        if (report != null) {
+            ReportStatus oldStatus = report.getStatus();
+            User previousOfficer = report.getAssignedOfficer();
             report.setStatus(ReportStatus.INSPECTION_ASSIGNED);
             report.setAssignedOfficer(officer);
             reportRepository.save(report);
-            recordHistory(EntityType.REPORT, report.getId(), prev, ReportStatus.INSPECTION_ASSIGNED.name(), creator,
-                    "Inspection " + code + " assigned to " + officer.getFullName());
+            if (oldStatus != ReportStatus.INSPECTION_ASSIGNED || previousOfficer == null
+                    || !previousOfficer.getId().equals(officer.getId())) {
+                String assignment = previousOfficer == null ? "assigned to " + officer.getFullName()
+                        : "reassigned from " + previousOfficer.getFullName() + " to " + officer.getFullName();
+                recordHistory(EntityType.REPORT, report.getId(), oldStatus.name(), ReportStatus.INSPECTION_ASSIGNED.name(), creator,
+                        "Inspection " + code + " " + assignment);
+                if (previousOfficer != null && !previousOfficer.getId().equals(officer.getId())) {
+                    notificationService.notifyUser(previousOfficer, "Inspection reassigned",
+                            code + " for " + report.getReportCode() + " was reassigned.",
+                            NotificationType.INSPECTION_UPDATED, "INSPECTION", insp.getId());
+                }
+            }
         }
 
         recordHistory(EntityType.INSPECTION, insp.getId(), null, InspectionStatus.ASSIGNED.name(), creator, "Inspection created and assigned");
@@ -133,10 +147,19 @@ public class InspectionService {
                 || req.getReviewNotes() != null)) {
             throw new ForbiddenException("Only administrators may change inspection assignment or schedule");
         }
+        if (!isOfficer && (req.getObservedSeverity() != null || req.getAdditionalObservations() != null
+                || req.getCorrectiveActionRequired() != null || req.getResolutionJustification() != null
+                || req.getInspectionAt() != null)) {
+            throw new ForbiddenException("Only the assigned field officer may submit field findings");
+        }
         StringBuilder adminChangeAudit = new StringBuilder();
 
         if (!isOfficer && req.getAssignedOfficerId() != null
                 && !req.getAssignedOfficerId().equals(insp.getAssignedOfficer().getId())) {
+            if (insp.getStatus() == InspectionStatus.READY_FOR_REVIEW || insp.getStatus() == InspectionStatus.COMPLETED
+                    || insp.getStatus() == InspectionStatus.APPROVED || insp.getStatus() == InspectionStatus.CLOSED) {
+                throw new BadRequestException("An inspection cannot be reassigned after findings have been submitted for review");
+            }
             User nextOfficer = activeFieldOfficer(req.getAssignedOfficerId());
             User previousOfficer = insp.getAssignedOfficer();
             insp.setAssignedOfficer(nextOfficer);
@@ -197,6 +220,11 @@ public class InspectionService {
 
         if (req.getFindings() != null) insp.setFindings(req.getFindings());
         if (req.getRecommendedAction() != null) insp.setRecommendedAction(req.getRecommendedAction());
+        if (req.getAdditionalObservations() != null) insp.setAdditionalObservations(req.getAdditionalObservations());
+        if (req.getObservedSeverity() != null) insp.setObservedSeverity(req.getObservedSeverity());
+        if (req.getInspectionAt() != null) insp.setInspectionAt(req.getInspectionAt());
+        if (req.getCorrectiveActionRequired() != null) insp.setCorrectiveActionRequired(req.getCorrectiveActionRequired());
+        if (req.getResolutionJustification() != null) insp.setResolutionJustification(req.getResolutionJustification().trim());
 
         if (req.getStatus() != null) {
             String oldStatus = insp.getStatus().name();
@@ -209,9 +237,40 @@ public class InspectionService {
                     && (insp.getFindings() == null || insp.getFindings().isBlank())) {
                 throw new BadRequestException("Inspection findings are required before submission");
             }
+            if (isOfficer && (req.getStatus() == InspectionStatus.READY_FOR_REVIEW || req.getStatus() == InspectionStatus.COMPLETED)
+                    && imageRepository.findByInspectionId(insp.getId()).isEmpty()) {
+                throw new BadRequestException("Upload at least one inspection evidence file before submitting findings");
+            }
+            if (isOfficer && (req.getStatus() == InspectionStatus.READY_FOR_REVIEW || req.getStatus() == InspectionStatus.COMPLETED)
+                    && (insp.getObservedSeverity() == null || insp.getCorrectiveActionRequired() == null)) {
+                throw new BadRequestException("Observed severity and corrective-action decision are required before submission");
+            }
+            if (isOfficer && Boolean.FALSE.equals(insp.getCorrectiveActionRequired())
+                    && (insp.getResolutionJustification() == null || insp.getResolutionJustification().isBlank())) {
+                throw new BadRequestException("Explain why no corrective action is required before submission");
+            }
+            if (isOfficer && Boolean.TRUE.equals(insp.getCorrectiveActionRequired())
+                    && (insp.getRecommendedAction() == null || insp.getRecommendedAction().isBlank())) {
+                throw new BadRequestException("Describe the recommended corrective work before submission");
+            }
+            if (isOfficer && req.getStatus() == InspectionStatus.IN_PROGRESS && insp.getStartedAt() == null) {
+                insp.setStartedAt(Instant.now());
+                if (insp.getReport() != null && insp.getReport().getStatus() == ReportStatus.INSPECTION_ASSIGNED) {
+                    PollutionReport linkedReport = insp.getReport();
+                    ReportStatus oldReportStatus = linkedReport.getStatus();
+                    linkedReport.setStatus(ReportStatus.ACTION_IN_PROGRESS);
+                    linkedReport.setAssignedOfficer(insp.getAssignedOfficer());
+                    reportRepository.save(linkedReport);
+                    recordHistory(EntityType.REPORT, linkedReport.getId(), oldReportStatus.name(),
+                            ReportStatus.ACTION_IN_PROGRESS.name(), currentUser,
+                            "Inspection " + insp.getInspectionCode() + " started by assigned field officer");
+                }
+            }
             insp.setStatus(req.getStatus());
             if (req.getStatus() == InspectionStatus.COMPLETED || req.getStatus() == InspectionStatus.READY_FOR_REVIEW) {
                 insp.setCompletedAt(Instant.now());
+                insp.setFindingsSubmittedAt(Instant.now());
+                if (insp.getInspectionAt() == null) insp.setInspectionAt(Instant.now());
             }
             if (req.getReviewNotes() != null) insp.setReviewNotes(req.getReviewNotes());
             if (req.getStatus() == InspectionStatus.INFO_REQUESTED) {
@@ -222,26 +281,69 @@ public class InspectionService {
                 notifyInspector(insp, "Additional inspection information requested",
                         req.getReviewNotes() != null ? req.getReviewNotes() : "Please update the inspection findings.");
             }
+            if (req.getStatus() == InspectionStatus.IN_PROGRESS && isOfficer) {
+                notificationService.notifyAdmins("Inspection started", insp.getInspectionCode()
+                                + " was started by " + currentUser.getFullName() + ".",
+                        NotificationType.INSPECTION_UPDATED, "INSPECTION", insp.getId());
+            }
             if (req.getStatus() == InspectionStatus.APPROVED) {
+                if (insp.getStartedAt() == null || insp.getFindingsSubmittedAt() == null) {
+                    throw new BadRequestException("Inspection start and findings submission must be recorded before approval");
+                }
+                if (imageRepository.findByInspectionId(insp.getId()).isEmpty()) {
+                    throw new BadRequestException("Inspection evidence is required before approval");
+                }
+                if (insp.getObservedSeverity() == null || insp.getCorrectiveActionRequired() == null) {
+                    throw new BadRequestException("Observed severity and corrective-action decision are required before approval");
+                }
+                if (Boolean.TRUE.equals(insp.getCorrectiveActionRequired())
+                        && (insp.getRecommendedAction() == null || insp.getRecommendedAction().isBlank())) {
+                    throw new BadRequestException("Recommended corrective work must be recorded before approval");
+                }
+                if (Boolean.FALSE.equals(insp.getCorrectiveActionRequired())
+                        && (insp.getResolutionJustification() == null || insp.getResolutionJustification().isBlank())) {
+                    throw new BadRequestException("A reason is required when corrective action is not needed");
+                }
                 insp.setReviewedBy(currentUser);
                 insp.setApprovedAt(Instant.now());
-                notifyInspectionReporter(insp, "Inspection approved", "Inspection " + insp.getInspectionCode() + " was approved.");
                 notificationService.notifyAdmins("Inspection review completed", insp.getInspectionCode() + " was approved.",
                         NotificationType.INSPECTION_REVIEW, "INSPECTION", insp.getId());
                 if (insp.getWaterBody() != null) hotspotScoringService.recalculateWaterBody(insp.getWaterBody().getId());
             }
             if (req.getStatus() == InspectionStatus.CLOSED) insp.setClosedAt(Instant.now());
             recordHistory(EntityType.INSPECTION, insp.getId(), oldStatus, req.getStatus().name(), currentUser, null);
+            if (insp.getReport() != null && (req.getStatus() == InspectionStatus.READY_FOR_REVIEW
+                    || req.getStatus() == InspectionStatus.COMPLETED || req.getStatus() == InspectionStatus.INFO_REQUESTED
+                    || req.getStatus() == InspectionStatus.APPROVED)) {
+                String publicEvent = switch (req.getStatus()) {
+                    case READY_FOR_REVIEW, COMPLETED -> "Inspection findings submitted for Admin review";
+                    case INFO_REQUESTED -> "Inspection returned for field changes: " + insp.getReviewNotes();
+                    case APPROVED -> "Inspection findings approved by Admin";
+                    default -> "Inspection updated";
+                };
+                recordHistory(EntityType.REPORT, insp.getReport().getId(), insp.getReport().getStatus().name(),
+                        insp.getReport().getStatus().name(), currentUser, publicEvent);
+            }
             notifyInspectionReporter(insp, "Inspection progress updated",
                     insp.getInspectionCode() + " is now " + req.getStatus().name().toLowerCase().replace('_', ' ') + ".");
 
-            notificationService.notifyUser(insp.getCreatedBy(), "Inspection updated",
-                    insp.getInspectionCode() + " status changed to " + req.getStatus().name(),
-                    NotificationType.INSPECTION_UPDATED, "INSPECTION", insp.getId());
+            if (!(req.getStatus() == InspectionStatus.IN_PROGRESS && isOfficer)) {
+                notificationService.notifyUser(insp.getCreatedBy(), "Inspection updated",
+                        insp.getInspectionCode() + " status changed to " + req.getStatus().name(),
+                        NotificationType.INSPECTION_UPDATED, "INSPECTION", insp.getId());
+            }
             if (req.getStatus() == InspectionStatus.READY_FOR_REVIEW || req.getStatus() == InspectionStatus.COMPLETED) {
                 notificationService.notifyAdmins("Inspection submitted for review", insp.getInspectionCode() + " findings are ready.",
                         NotificationType.INSPECTION_REVIEW, "INSPECTION", insp.getId());
             }
+        }
+
+        if (req.getStatus() == null && (req.getFindings() != null || req.getRecommendedAction() != null
+                || req.getAdditionalObservations() != null || req.getObservedSeverity() != null
+                || req.getCorrectiveActionRequired() != null || req.getResolutionJustification() != null
+                || req.getInspectionAt() != null || locationUpdated)) {
+            recordHistory(EntityType.INSPECTION, insp.getId(), insp.getStatus().name(), insp.getStatus().name(), currentUser,
+                    "Inspection findings and field details saved");
         }
 
         insp = inspectionRepository.save(insp);
@@ -260,10 +362,22 @@ public class InspectionService {
         return InspectionResponse.from(insp);
     }
 
-    public PageResponse<InspectionResponse> listInspections(InspectionStatus status, Pageable pageable) {
+    @Transactional(readOnly = true)
+    public List<com.jalsetu.report.ReportDtos.StatusHistoryResponse> getInspectionHistory(Long id) {
+        Inspection inspection = inspectionRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Inspection not found"));
+        if (securityUtils.hasRole(RoleName.FIELD_OFFICER)
+                && !inspection.getAssignedOfficer().getId().equals(securityUtils.getCurrentPrincipal().getId())) {
+            throw new ForbiddenException("You can only view history for your own assigned inspections");
+        }
+        return statusHistoryRepository.findByEntityTypeAndEntityIdOrderByCreatedAtAsc(EntityType.INSPECTION, id)
+                .stream().map(com.jalsetu.report.ReportDtos.StatusHistoryResponse::from).toList();
+    }
+
+    public PageResponse<InspectionResponse> listInspections(InspectionStatus status, Long reportId, Pageable pageable) {
         Long officerId = securityUtils.hasRole(RoleName.FIELD_OFFICER)
                 ? securityUtils.getCurrentPrincipal().getId() : null;
-        Page<InspectionResponse> page = inspectionRepository.searchInspections(officerId, status, pageable)
+        Page<InspectionResponse> page = inspectionRepository.searchInspections(officerId, status, reportId, pageable)
                 .map(InspectionResponse::from);
         return PageResponse.from(page);
     }
@@ -285,6 +399,7 @@ public class InspectionService {
                     FileStorageService.StoredFile stored = fileStorageService.storeMedia(file);
                     ReportImage img = ReportImage.builder()
                             .inspection(insp)
+                            .evidenceType(com.jalsetu.common.Enums.EvidenceType.INSPECTION)
                             .fileName(stored.fileName())
                             .originalFileName(stored.originalFileName())
                             .contentType(stored.contentType())
@@ -325,6 +440,7 @@ public class InspectionService {
             if (file != null && !file.isEmpty()) {
                 FileStorageService.StoredFile stored = fileStorageService.storeMedia(file);
                 ReportImage image = ReportImage.builder().correctiveAction(action)
+                        .evidenceType(com.jalsetu.common.Enums.EvidenceType.CORRECTIVE_ACTION)
                         .fileName(stored.fileName()).originalFileName(stored.originalFileName())
                         .contentType(stored.contentType()).fileSize(stored.fileSize())
                         .storagePath(stored.storagePath()).uploadedBy(currentUser).build();
@@ -361,6 +477,17 @@ public class InspectionService {
         if (report != null && inspection != null && inspection.getReport() != null
                 && !inspection.getReport().getId().equals(report.getId())) {
             throw new BadRequestException("The selected report does not match the inspection");
+        }
+        if (inspection != null) {
+            if (inspection.getReport() == null || (report != null && !inspection.getReport().getId().equals(report.getId()))) {
+                throw new BadRequestException("A corrective action must be linked to the inspection's pollution report");
+            }
+            if (inspection.getStatus() != InspectionStatus.APPROVED && inspection.getStatus() != InspectionStatus.CLOSED) {
+                throw new BadRequestException("Corrective action assignment is available after Admin approves the inspection");
+            }
+            if (!Boolean.TRUE.equals(inspection.getCorrectiveActionRequired())) {
+                throw new BadRequestException("The approved inspection does not require corrective action");
+            }
         }
         if (inspection != null && report == null) report = inspection.getReport();
 
@@ -448,6 +575,7 @@ public class InspectionService {
                     NotificationType.ACTION_REVIEW, "CORRECTIVE_ACTION", action.getId());
         }
 
+        if (req.getWorkLocationConfirmed() != null) action.setWorkLocationConfirmed(req.getWorkLocationConfirmed());
         if (req.getStatus() != null) {
             ActionStatus oldStatus = action.getStatus();
             ActionStatus nextStatus = req.getStatus();
@@ -493,6 +621,12 @@ public class InspectionService {
                     && (action.getCompletionNotes() == null || action.getCompletionNotes().isBlank())) {
                 throw new BadRequestException("Completion notes are required before completing an action");
             }
+            if (nextStatus == ActionStatus.COMPLETED && imageRepository.findByCorrectiveActionId(action.getId()).isEmpty()) {
+                throw new BadRequestException("Upload corrective-action completion evidence before submitting this action");
+            }
+            if (nextStatus == ActionStatus.COMPLETED && !Boolean.TRUE.equals(action.getWorkLocationConfirmed())) {
+                throw new BadRequestException("Confirm the corrective work location before submitting completion");
+            }
         }
 
         if (req.getCompletionNotes() != null) action.setCompletionNotes(req.getCompletionNotes());
@@ -512,11 +646,15 @@ public class InspectionService {
                 recordHistory(EntityType.REPORT, linkedReport.getId(), ReportStatus.INSPECTION_ASSIGNED.name(),
                         ReportStatus.ACTION_IN_PROGRESS.name(), currentUser,
                         "Corrective action " + action.getActionCode() + " started");
-                notificationService.notifyUser(linkedReport.getReporter(), "Corrective action started",
-                        "Work has started on your report " + linkedReport.getReportCode() + ".",
-                        NotificationType.REPORT_STATUS_CHANGED, "REPORT", linkedReport.getId());
-                notificationService.notifyAdmins("Corrective action started",
-                        action.getActionCode() + " work has started for report " + linkedReport.getReportCode() + ".",
+            }
+            if (req.getStatus() == ActionStatus.IN_PROGRESS && securityUtils.hasRole(RoleName.FIELD_OFFICER)
+                    && action.getReport() != null) {
+                notificationService.notifyAdmins("Corrective action started", action.getActionCode()
+                                + " work started for report " + action.getReport().getReportCode() + ".",
+                        NotificationType.ACTION_UPDATED, "CORRECTIVE_ACTION", action.getId());
+                notificationService.notifyUser(action.getReport().getReporter(), "Corrective action started",
+                        "Field work has started for corrective action " + action.getActionCode() + " on report "
+                                + action.getReport().getReportCode() + ".",
                         NotificationType.ACTION_UPDATED, "CORRECTIVE_ACTION", action.getId());
             }
             if (req.getStatus() == ActionStatus.COMPLETED) {
@@ -526,20 +664,10 @@ public class InspectionService {
                 action.setApprovedBy(currentUser);
                 action.setApprovedAt(Instant.now());
                 PollutionReport linkedReport = action.getReport();
-                if (linkedReport != null && linkedReport.getStatus() == ReportStatus.ACTION_IN_PROGRESS) {
-                    ReportStatus previousReportStatus = linkedReport.getStatus();
-                    linkedReport.setStatus(ReportStatus.RESOLVED);
-                    reportRepository.save(linkedReport);
-                    recordHistory(EntityType.REPORT, linkedReport.getId(), previousReportStatus.name(),
-                            ReportStatus.RESOLVED.name(), currentUser,
-                            "Corrective action " + action.getActionCode() + " approved as complete");
-                    notificationService.notifyUser(linkedReport.getReporter(), "Issue resolved",
-                            "The issue in your report " + linkedReport.getReportCode() + " has been resolved.",
-                            NotificationType.ISSUE_RESOLVED, "REPORT", linkedReport.getId());
-                    if (linkedReport.getWaterBody() != null) {
-                        hotspotScoringService.recalculateWaterBody(linkedReport.getWaterBody().getId());
-                    }
-                }
+                if (linkedReport != null) notificationService.notifyUser(linkedReport.getReporter(),
+                        "Corrective action completed", "Work for " + linkedReport.getReportCode()
+                                + " was approved and is awaiting final issue resolution review.",
+                        NotificationType.ACTION_UPDATED, "REPORT", linkedReport.getId());
             }
             if (req.getStatus() == ActionStatus.INFO_REQUESTED || req.getStatus() == ActionStatus.REJECTED) {
                 action.setReviewNotes(req.getReviewNotes());
@@ -550,6 +678,9 @@ public class InspectionService {
             if (req.getStatus() == ActionStatus.COMPLETED) {
                 notificationService.notifyAdmins("Action completion submitted", action.getActionCode() + " is ready for review.",
                         NotificationType.ACTION_REVIEW, "CORRECTIVE_ACTION", action.getId());
+                if (action.getReport() != null) notificationService.notifyUser(action.getReport().getReporter(),
+                        "Corrective work submitted for review", action.getActionCode() + " completion is awaiting Admin review.",
+                        NotificationType.ACTION_UPDATED, "REPORT", action.getReport().getId());
             }
             if (req.getStatus() == ActionStatus.APPROVED) {
                 notificationService.notifyUser(action.getAssignedOfficer(), "Action completion approved",
@@ -557,8 +688,21 @@ public class InspectionService {
                         "CORRECTIVE_ACTION", action.getId());
             }
             recordHistory(EntityType.CORRECTIVE_ACTION, action.getId(), oldStatus, req.getStatus().name(), currentUser, null);
+            if (action.getReport() != null && (req.getStatus() == ActionStatus.IN_PROGRESS
+                    || req.getStatus() == ActionStatus.COMPLETED || req.getStatus() == ActionStatus.APPROVED
+                    || req.getStatus() == ActionStatus.INFO_REQUESTED || req.getStatus() == ActionStatus.REJECTED)) {
+                String reportEvent = switch (req.getStatus()) {
+                    case IN_PROGRESS -> "Corrective action work started: " + action.getActionCode();
+                    case COMPLETED -> "Corrective action submitted for Admin review: " + action.getActionCode();
+                    case APPROVED -> "Corrective action approved: " + action.getActionCode();
+                    case INFO_REQUESTED, REJECTED -> "Corrective action returned for follow-up: " + action.getReviewNotes();
+                    default -> "Corrective action updated";
+                };
+                recordHistory(EntityType.REPORT, action.getReport().getId(), action.getReport().getStatus().name(),
+                        action.getReport().getStatus().name(), currentUser, reportEvent);
+            }
 
-            notificationService.notifyAdmins("Corrective action updated",
+            if (req.getStatus() != ActionStatus.IN_PROGRESS) notificationService.notifyAdmins("Corrective action updated",
                     action.getActionCode() + " status changed to " + req.getStatus().name(),
                     NotificationType.ACTION_UPDATED, "CORRECTIVE_ACTION", action.getId());
         }
@@ -576,10 +720,10 @@ public class InspectionService {
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<ActionResponse> listActions(ActionStatus status, Pageable pageable) {
+    public PageResponse<ActionResponse> listActions(ActionStatus status, Long reportId, Pageable pageable) {
         Long officerId = securityUtils.hasRole(RoleName.FIELD_OFFICER)
                 ? securityUtils.getCurrentPrincipal().getId() : null;
-        Page<ActionResponse> page = actionRepository.searchActions(officerId, status, pageable)
+        Page<ActionResponse> page = actionRepository.searchActions(officerId, status, reportId, pageable)
                 .map(ActionResponse::from);
         return PageResponse.from(page);
     }

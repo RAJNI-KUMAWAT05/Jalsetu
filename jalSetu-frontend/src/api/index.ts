@@ -5,5 +5,5 @@ export { reportApi } from './reports'
 export type { ReportResponse, PageResponse } from './reports'
 export {
   dashboardApi, gisApi, waterQualityApi, hotspotApi,
-  inspectionApi, actionApi, notificationApi, cleanupApi, userApi, waterBodyApi,
+  inspectionApi, actionApi, reportResolutionApi, notificationApi, cleanupApi, userApi, waterBodyApi,
 } from './services'

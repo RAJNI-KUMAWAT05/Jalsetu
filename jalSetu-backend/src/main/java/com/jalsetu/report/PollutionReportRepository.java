@@ -6,6 +6,8 @@ import com.jalsetu.common.Enums.Severity;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.Lock;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
@@ -13,6 +15,9 @@ import java.util.List;
 import java.util.Optional;
 
 public interface PollutionReportRepository extends JpaRepository<PollutionReport, Long>, JpaSpecificationExecutor<PollutionReport> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from PollutionReport r where r.id = :id")
+    Optional<PollutionReport> findByIdForUpdate(@Param("id") Long id);
     Optional<PollutionReport> findByReportCode(String reportCode);
 
     List<PollutionReport> findByWaterBodyIdAndIsIllustrativeFalseAndStatusNot(Long waterBodyId, ReportStatus status);

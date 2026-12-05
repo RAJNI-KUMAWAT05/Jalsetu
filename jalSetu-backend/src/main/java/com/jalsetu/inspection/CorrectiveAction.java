@@ -84,4 +84,8 @@ public class CorrectiveAction extends AuditEntity {
 
     @Column(name = "review_notes", columnDefinition = "TEXT")
     private String reviewNotes;
+
+    @Column(name = "work_location_confirmed", nullable = false)
+    @Builder.Default
+    private Boolean workLocationConfirmed = false;
 }

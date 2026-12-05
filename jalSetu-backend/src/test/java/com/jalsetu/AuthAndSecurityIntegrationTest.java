@@ -209,6 +209,11 @@ class AuthAndSecurityIntegrationTest {
         String adminToken = objectMapper.readTree(adminLogin.getResponse().getContentAsString())
                 .get("data").get("accessToken").asText();
 
+        // Deterministic fixtures exercise every dynamic-filter combination.
+        User searchCitizen = saveListingUser("Searchable Name", "unique.search.person@jalsetu.test", RoleName.CITIZEN);
+        User otherCitizen = saveListingUser("Other Person", "unique.email.match@jalsetu.test", RoleName.CITIZEN);
+        User searchOfficer = saveListingUser("Searchable Officer", "officer.search@jalsetu.test", RoleName.FIELD_OFFICER);
+
         mockMvc.perform(get("/api/users").header("Authorization", "Bearer " + citizenToken))
                 .andExpect(status().isForbidden());
         MvcResult listing = mockMvc.perform(get("/api/users").param("page", "0").param("size", "25")
@@ -216,6 +221,48 @@ class AuthAndSecurityIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content[?(@.email=='" + citizenEmail + "')].role").value(org.hamcrest.Matchers.hasItem("CITIZEN")))
                 .andReturn();
+        // No filters and empty search both return successfully. Criteria predicates are omitted
+        // entirely for blank search values, which avoids PostgreSQL nullable bind inference.
+        mockMvc.perform(get("/api/users").param("page", "0").param("size", "25")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content").isArray());
+        mockMvc.perform(get("/api/users").param("search", "").param("size", "25")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content").isArray());
+        mockMvc.perform(get("/api/users").param("search", "   ").param("size", "25")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content").isArray());
+        mockMvc.perform(get("/api/users").param("search", "searchable").param("size", "25")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[?(@.id == " + searchCitizen.getId() + ")]").isNotEmpty())
+                .andExpect(jsonPath("$.data.content[?(@.id == " + searchOfficer.getId() + ")]").isNotEmpty());
+        mockMvc.perform(get("/api/users").param("search", "unique.email.match").param("size", "25")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[?(@.id == " + otherCitizen.getId() + ")]").isNotEmpty());
+        mockMvc.perform(get("/api/users").param("role", "CITIZEN").param("size", "25")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[?(@.id == " + searchCitizen.getId() + ")]").isNotEmpty())
+                .andExpect(jsonPath("$.data.content[?(@.id == " + searchOfficer.getId() + ")]").isEmpty());
+        mockMvc.perform(get("/api/users").param("role", "FIELD_OFFICER").param("size", "25")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[?(@.id == " + searchOfficer.getId() + ")]").isNotEmpty())
+                .andExpect(jsonPath("$.data.content[?(@.id == " + searchCitizen.getId() + ")]").isEmpty());
+        mockMvc.perform(get("/api/users").param("role", "CITIZEN").param("search", "searchable")
+                        .param("size", "25").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[?(@.id == " + searchCitizen.getId() + ")]").isNotEmpty())
+                .andExpect(jsonPath("$.data.content[?(@.id == " + searchOfficer.getId() + ")]").isEmpty());
+        mockMvc.perform(get("/api/users").param("page", "0").param("size", "1")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content.length()").value(1))
+                .andExpect(jsonPath("$.data.totalElements").isNumber());
+        JsonNode sortedUsers = objectMapper.readTree(mockMvc.perform(get("/api/users").param("page", "0").param("size", "25")
+                        .header("Authorization", "Bearer " + adminToken)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data").path("content");
+        for (int index = 1; index < sortedUsers.size(); index++) {
+            org.junit.jupiter.api.Assertions.assertFalse(sortedUsers.get(index - 1).path("createdAt").asText()
+                    .compareTo(sortedUsers.get(index).path("createdAt").asText()) < 0,
+                    "Users should be sorted by creation date descending");
+        }
         JsonNode users = objectMapper.readTree(listing.getResponse().getContentAsString()).get("data").get("content");
         long citizenId = java.util.stream.StreamSupport.stream(users.spliterator(), false)
                 .filter(user -> citizenEmail.equals(user.path("email").asText())).findFirst().orElseThrow().path("id").asLong();
@@ -229,6 +276,12 @@ class AuthAndSecurityIntegrationTest {
         mockMvc.perform(patch("/api/users/{id}/status", citizenId).header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"active\":false}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.active").value(false));
+    }
+
+    private User saveListingUser(String name, String email, RoleName roleName) {
+        return userRepository.save(User.builder().fullName(name).email(email)
+                .passwordHash(passwordEncoder.encode("Test-only-Password-2026!"))
+                .role(roleRepository.findByName(roleName).orElseThrow()).active(true).build());
     }
 
     @Test

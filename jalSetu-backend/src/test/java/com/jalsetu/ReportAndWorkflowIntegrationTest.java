@@ -211,6 +211,10 @@ class ReportAndWorkflowIntegrationTest {
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content[0].reportCode").value(reportCode));
+        mockMvc.perform(get("/api/reports").param("search", Long.toString(reportId))
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].id").value(reportId));
         mockMvc.perform(get("/api/reports/" + reportId)
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
@@ -318,11 +322,60 @@ class ReportAndWorkflowIntegrationTest {
 
         long inspId = objectMapper.readTree(inspRes.getResponse().getContentAsString()).get("data").get("id").asLong();
 
+        // Assignment is persisted on the selected inspection, scoped to the new officer,
+        // and creates a durable assignment notification. Restore the original assignee
+        // so the evidence and status workflow below continues against officerToken.
+        String otherOfficerToken = createPrivilegedUserAndLogin("other.officer.wf@jalsetu.in", RoleName.FIELD_OFFICER);
+        long otherOfficerId = objectMapper.readTree(mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + otherOfficerToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("data").get("id").asLong();
+        mockMvc.perform(patch("/api/inspections/" + inspId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"assignedOfficerId\":" + otherOfficerId + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(inspId))
+                .andExpect(jsonPath("$.data.assignedOfficerId").value(otherOfficerId));
+        mockMvc.perform(get("/api/inspections").header("Authorization", "Bearer " + otherOfficerToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[0].id").value(inspId));
+        assertThat(notificationRepository.existsByUserIdAndTypeAndReferenceTypeAndReferenceId(
+                otherOfficerId, NotificationType.INSPECTION_ASSIGNED, "INSPECTION", inspId)).isTrue();
+        mockMvc.perform(patch("/api/inspections/" + inspId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"assignedOfficerId\":" + officerId + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.assignedOfficerId").value(officerId));
+
         mockMvc.perform(get("/api/inspections").header("Authorization", "Bearer " + officerToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content[0].id").value(inspId));
         mockMvc.perform(get("/api/reports/" + reportId).header("Authorization", "Bearer " + officerToken))
                 .andExpect(status().isOk());
+        PollutionReport linkedReport = reportRepository.findById(reportId).orElseThrow();
+        User selectedOtherOfficer = userRepository.findById(otherOfficerId).orElseThrow();
+        linkedReport.setAssignedOfficer(selectedOtherOfficer);
+        reportRepository.save(linkedReport);
+        // Inspection assignment remains authoritative for the latest linked inspection,
+        // even if a legacy report row retained a stale officer foreign key.
+        mockMvc.perform(get("/api/reports/" + reportId).header("Authorization", "Bearer " + officerToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/reports/" + reportId).header("Authorization", "Bearer " + otherOfficerToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/reports/" + reportId).header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk());
+        linkedReport.setAssignedOfficer(userRepository.findById(officerId).orElseThrow());
+        reportRepository.save(linkedReport);
+        User renamedOfficer = userRepository.findById(officerId).orElseThrow();
+        String originalOfficerName = renamedOfficer.getFullName();
+        renamedOfficer.setFullName(originalOfficerName + " Updated Display Name");
+        userRepository.save(renamedOfficer);
+        mockMvc.perform(get("/api/inspections/" + inspId).header("Authorization", "Bearer " + officerToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.assignedOfficerId").value(officerId));
+        mockMvc.perform(get("/api/reports/" + reportId).header("Authorization", "Bearer " + officerToken))
+                .andExpect(status().isOk());
+        renamedOfficer.setFullName(originalOfficerName);
+        userRepository.save(renamedOfficer);
         mockMvc.perform(patch("/api/reports/" + unrelatedReportId + "/status")
                         .header("Authorization", "Bearer " + officerToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -334,6 +387,11 @@ class ReportAndWorkflowIntegrationTest {
         // 5. Officer uploads evidence & completes inspection
         byte[] validPng = new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00};
         MockMultipartFile evidencePart = new MockMultipartFile("images", "field.png", "image/png", validPng);
+        mockMvc.perform(patch("/api/inspections/" + inspId)
+                        .header("Authorization", "Bearer " + otherOfficerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"IN_PROGRESS\"}"))
+                .andExpect(status().isForbidden());
         mockMvc.perform(multipart("/api/inspections/" + inspId + "/evidence")
                         .file(evidencePart)
                         .header("Authorization", "Bearer " + officerToken))
@@ -347,14 +405,23 @@ class ReportAndWorkflowIntegrationTest {
                                 {"status":"IN_PROGRESS"}
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("IN_PROGRESS"));
+                .andExpect(jsonPath("$.data.status").value("IN_PROGRESS"))
+                .andExpect(jsonPath("$.data.startedAt").isNotEmpty());
 
         mockMvc.perform(patch("/api/inspections/" + inspId)
                         .header("Authorization", "Bearer " + officerToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"status":"READY_FOR_REVIEW","findings":"Confirmed inlet blockage","recommendedAction":"Clear silt"}
+                                {"findings":"Confirmed inlet blockage","recommendedAction":"Clear silt","observedSeverity":"HIGH","correctiveActionRequired":true,"additionalObservations":"Blocked inlet with accumulated litter"}
                                 """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.findings").value("Confirmed inlet blockage"));
+        mockMvc.perform(get("/api/inspections/" + inspId).header("Authorization", "Bearer " + officerToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.observedSeverity").value("HIGH"));
+        mockMvc.perform(patch("/api/inspections/" + inspId)
+                        .header("Authorization", "Bearer " + officerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"READY_FOR_REVIEW\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("READY_FOR_REVIEW"));
 
@@ -366,6 +433,19 @@ class ReportAndWorkflowIntegrationTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("APPROVED"));
+
+        mockMvc.perform(get("/api/reports/" + reportId).header("Authorization", "Bearer " + citizen1Token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("ACTION_IN_PROGRESS"));
+        mockMvc.perform(post("/api/reports/" + reportId + "/resolution-request")
+                        .header("Authorization", "Bearer " + officerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"resolutionSummary\":\"Inlet cleared and final site condition verified.\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch("/api/reports/" + reportId + "/status")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"RESOLVED\"}"))
+                .andExpect(status().isBadRequest());
 
         // 6. Admin creates corrective action, officer cannot approve, admin approves, report resolves
         MvcResult actionRes = mockMvc.perform(post("/api/actions")
@@ -380,15 +460,6 @@ class ReportAndWorkflowIntegrationTest {
 
         long actionId = objectMapper.readTree(actionRes.getResponse().getContentAsString()).get("data").get("id").asLong();
 
-        mockMvc.perform(multipart("/api/actions/" + actionId + "/evidence")
-                        .file(new MockMultipartFile("images", "action.png", "image/png", validPng))
-                        .header("Authorization", "Bearer " + officerToken))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.length()").value(1));
-
-        String otherOfficerToken = createPrivilegedUserAndLogin("other.officer.wf@jalsetu.in", RoleName.FIELD_OFFICER);
-        MvcResult otherOfficerMe = mockMvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + otherOfficerToken)).andReturn();
-        long otherOfficerId = objectMapper.readTree(otherOfficerMe.getResponse().getContentAsString()).get("data").get("id").asLong();
         mockMvc.perform(get("/api/inspections/" + inspId).header("Authorization", "Bearer " + otherOfficerToken))
                 .andExpect(status().isForbidden());
         MvcResult unrelatedActionResult = mockMvc.perform(post("/api/actions")
@@ -410,6 +481,24 @@ class ReportAndWorkflowIntegrationTest {
         mockMvc.perform(patch("/api/actions/" + actionId)
                         .header("Authorization", "Bearer " + officerToken)
                         .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"IN_PROGRESS\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("IN_PROGRESS"));
+
+        mockMvc.perform(patch("/api/actions/" + actionId)
+                        .header("Authorization", "Bearer " + officerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"status":"COMPLETED","completionNotes":"Work completed and inspected","workLocationConfirmed":true}
+                                """))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(multipart("/api/actions/" + actionId + "/evidence")
+                        .file(new MockMultipartFile("images", "action.png", "image/png", validPng))
+                        .header("Authorization", "Bearer " + officerToken))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.data.length()").value(1));
+
+        mockMvc.perform(patch("/api/actions/" + actionId)
+                        .header("Authorization", "Bearer " + officerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"status":"APPROVED"}
                                 """))
@@ -419,16 +508,7 @@ class ReportAndWorkflowIntegrationTest {
                         .header("Authorization", "Bearer " + officerToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"status":"IN_PROGRESS"}
-                                """))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("IN_PROGRESS"));
-
-        mockMvc.perform(patch("/api/actions/" + actionId)
-                        .header("Authorization", "Bearer " + officerToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"status":"COMPLETED","completionNotes":"Work completed and inspected"}
+                                {"status":"COMPLETED","completionNotes":"Work completed and inspected","workLocationConfirmed":true}
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("COMPLETED"));
@@ -442,16 +522,56 @@ class ReportAndWorkflowIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("APPROVED"));
 
-        // Authority approval of the linked completed action resolves the original report.
+        // Corrective action approval does not resolve the pollution report by itself.
         mockMvc.perform(get("/api/reports/" + reportId)
                         .header("Authorization", "Bearer " + citizen1Token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("ACTION_IN_PROGRESS"));
+
+        mockMvc.perform(multipart("/api/reports/" + reportId + "/resolution-evidence")
+                        .file(new MockMultipartFile("images", "resolution.png", "image/png", validPng))
+                        .header("Authorization", "Bearer " + officerToken))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.data[0].evidenceType").value("RESOLUTION"));
+
+        mockMvc.perform(post("/api/reports/" + reportId + "/resolution-request")
+                        .header("Authorization", "Bearer " + officerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"resolutionSummary\":\"Inlet cleared, waste removed and final site condition verified.\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("RESOLVED"));
+                .andExpect(jsonPath("$.data.resolutionRequestedAt").isNotEmpty())
+                .andExpect(jsonPath("$.data.resolutionReviewStatus").value("REQUESTED"));
+        mockMvc.perform(post("/api/reports/" + reportId + "/resolution-reject")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reviewNotes\":\"Please add a clear final shoreline photo.\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolutionReviewStatus").value("REJECTED"))
+                .andExpect(jsonPath("$.data.resolutionReviewNotes").value("Please add a clear final shoreline photo."));
+        mockMvc.perform(multipart("/api/reports/" + reportId + "/resolution-evidence")
+                        .file(new MockMultipartFile("images", "resolution-after-review.png", "image/png", validPng))
+                        .header("Authorization", "Bearer " + officerToken))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/reports/" + reportId + "/resolution-request")
+                        .header("Authorization", "Bearer " + officerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"resolutionSummary\":\"Final shoreline photo added; inlet cleared and site verified.\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolutionReviewStatus").value("REQUESTED"));
+        mockMvc.perform(post("/api/reports/" + reportId + "/resolve")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"resolutionSummary\":\"Approved after review of field evidence and corrective action.\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("RESOLVED"))
+                .andExpect(jsonPath("$.data.resolvedAt").isNotEmpty())
+                .andExpect(jsonPath("$.data.resolutionReviewStatus").value("APPROVED"))
+                .andExpect(jsonPath("$.data.resolvedByName").value("Test ADMIN"));
 
         mockMvc.perform(get("/api/reports/" + reportId + "/history")
                         .header("Authorization", "Bearer " + citizen1Token))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(6));
+                .andExpect(jsonPath("$.data.length()").value(org.hamcrest.Matchers.greaterThanOrEqualTo(11)))
+                .andExpect(jsonPath("$.data[?(@.remarks =~ /.*Inspection findings submitted.*/)]").isNotEmpty())
+                .andExpect(jsonPath("$.data[?(@.remarks =~ /.*Inspection findings approved.*/)]").isNotEmpty());
 
         mockMvc.perform(get("/api/dashboard/citizen").header("Authorization", "Bearer " + citizen1Token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalReports").isNumber())

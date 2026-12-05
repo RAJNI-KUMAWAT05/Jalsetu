@@ -196,7 +196,7 @@ export function LandingPage() {
         <Link to="/" className="brand-lockup"><span className="brand-mark"><Waves size={20} /></span><span><strong>JalSetu<span>AI</span></strong><small>LAKE INTELLIGENCE</small></span></Link>
         <div className="footer-note">A platform for lake monitoring &amp; environmental response.</div>
         <div className="footer-links"><a href="#about">About</a><a href="#features">Platform</a><Link to="/login">Sign in</Link><Link to="/app">Dashboard</Link></div>
-        <small className="footer-copy">© 2025 JalSetu AI · Bhopal Lake Monitoring &amp; Response Platform.</small>
+        <small className="footer-copy">© 2026 JalSetu AI. All rights reserved.</small>
       </footer>
     </main>
   )
@@ -337,7 +337,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' | 'forgot' | 're
           )}
           <div className="auth-privacy"><ShieldCheck size={14} />Your information is handled responsibly.</div>
         </div>
-        <div className="auth-footer">© 2025 JalSetu AI <span>·</span> Bhopal, India</div>
+        <div className="auth-footer">© 2026 JalSetu AI. All rights reserved.</div>
       </section>
     </main>
   )

@@ -53,6 +53,20 @@ public class ReportDtos {
     }
 
     @Data
+    public static class ResolutionRequest {
+        @NotBlank(message = "Resolution summary is required")
+        @Size(min = 10, max = 3000)
+        private String resolutionSummary;
+    }
+
+    @Data
+    public static class ResolutionReviewRequest {
+        @NotBlank(message = "Review notes are required")
+        @Size(min = 5, max = 2000)
+        private String reviewNotes;
+    }
+
+    @Data
     @Builder
     @NoArgsConstructor
     @AllArgsConstructor
@@ -77,6 +91,13 @@ public class ReportDtos {
         private List<ImageResponse> images;
         private Instant createdAt;
         private Instant updatedAt;
+        private String resolutionSummary;
+        private Instant resolutionRequestedAt;
+        private String resolutionRequestedByName;
+        private String resolutionReviewStatus;
+        private String resolutionReviewNotes;
+        private Instant resolvedAt;
+        private String resolvedByName;
 
         public static ReportResponse from(PollutionReport r) {
             return from(r, null);
@@ -103,6 +124,13 @@ public class ReportDtos {
                     .isIllustrative(r.getIsIllustrative())
                     .createdAt(r.getCreatedAt())
                     .updatedAt(r.getUpdatedAt());
+            builder.resolutionSummary(r.getResolutionSummary())
+                    .resolutionRequestedAt(r.getResolutionRequestedAt())
+                    .resolutionRequestedByName(r.getResolutionRequestedBy() != null ? r.getResolutionRequestedBy().getFullName() : null)
+                    .resolutionReviewStatus(r.getResolutionReviewStatus())
+                    .resolutionReviewNotes(r.getResolutionReviewNotes())
+                    .resolvedAt(r.getResolvedAt())
+                    .resolvedByName(r.getResolvedBy() != null ? r.getResolvedBy().getFullName() : null);
 
             if (imgs != null) {
                 builder.images(imgs.stream().map(ImageResponse::from).toList());
@@ -123,6 +151,7 @@ public class ReportDtos {
         private Long fileSize;
         private String url;
         private Instant createdAt;
+        private String evidenceType;
 
         public static ImageResponse from(ReportImage img) {
             return ImageResponse.builder()
@@ -132,6 +161,7 @@ public class ReportDtos {
                     .contentType(img.getContentType())
                     .fileSize(img.getFileSize())
                     .url("/api/files/" + img.getFileName())
+                    .evidenceType(img.getEvidenceType() == null ? "REPORT" : img.getEvidenceType().name())
                     .createdAt(img.getCreatedAt())
                     .build();
         }

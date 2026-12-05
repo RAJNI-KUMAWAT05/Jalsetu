@@ -23,10 +23,12 @@ public interface InspectionRepository extends JpaRepository<Inspection, Long> {
             LEFT JOIN FETCH i.createdBy
             WHERE (:officerId IS NULL OR i.assignedOfficer.id = :officerId)
               AND (:status IS NULL OR i.status = :status)
+              AND (:reportId IS NULL OR i.report.id = :reportId)
             """)
     Page<Inspection> searchInspections(
             @Param("officerId") Long officerId,
             @Param("status") InspectionStatus status,
+            @Param("reportId") Long reportId,
             Pageable pageable);
 
     @Query("SELECT i.status, COUNT(i) FROM Inspection i GROUP BY i.status")
@@ -37,6 +39,8 @@ public interface InspectionRepository extends JpaRepository<Inspection, Long> {
 
     long countByStatus(InspectionStatus status);
     List<Inspection> findByAssignedOfficerId(Long officerId);
+    List<Inspection> findByReportIdOrderByCreatedAtDesc(Long reportId);
+    Optional<Inspection> findFirstByReportIdOrderByCreatedAtDescIdDesc(Long reportId);
     List<Inspection> findByDeadlineBetweenAndStatusIn(Instant from, Instant to, Collection<InspectionStatus> statuses);
     List<Inspection> findByDeadlineBeforeAndStatusIn(Instant deadline, Collection<InspectionStatus> statuses);
     long countByAssignedOfficerIdAndStatus(Long officerId, InspectionStatus status);

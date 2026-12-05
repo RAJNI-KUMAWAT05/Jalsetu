@@ -86,6 +86,37 @@ public class ReportController {
         return ResponseEntity.ok(ApiResponse.ok("Report status updated", reportService.updateReportStatus(id, request)));
     }
 
+    @PostMapping("/{id}/resolution-request")
+    @PreAuthorize("hasRole('FIELD_OFFICER')")
+    public ResponseEntity<ApiResponse<ReportResponse>> requestResolution(
+            @PathVariable Long id, @Valid @RequestBody ResolutionRequest request) {
+        return ResponseEntity.ok(ApiResponse.ok("Resolution submitted for Admin approval",
+                reportService.requestResolution(id, request)));
+    }
+
+    @PostMapping(value = "/{id}/resolution-evidence", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasRole('FIELD_OFFICER')")
+    public ResponseEntity<ApiResponse<List<ImageResponse>>> uploadResolutionEvidence(
+            @PathVariable Long id, @RequestPart("images") List<MultipartFile> images) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.ok("Resolution evidence uploaded", reportService.uploadResolutionEvidence(id, images)));
+    }
+
+    @PostMapping("/{id}/resolve")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<ReportResponse>> approveResolution(
+            @PathVariable Long id, @Valid @RequestBody ResolutionRequest request) {
+        return ResponseEntity.ok(ApiResponse.ok("Issue resolution approved", reportService.approveResolution(id, request)));
+    }
+
+    @PostMapping("/{id}/resolution-reject")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<ReportResponse>> rejectResolution(
+            @PathVariable Long id, @Valid @RequestBody ResolutionReviewRequest request) {
+        return ResponseEntity.ok(ApiResponse.ok("Resolution returned for field follow-up",
+                reportService.rejectResolution(id, request)));
+    }
+
     @GetMapping("/{id}/history")
     public ResponseEntity<ApiResponse<List<StatusHistoryResponse>>> getHistory(@PathVariable Long id) {
         return ResponseEntity.ok(ApiResponse.ok(reportService.getReportHistory(id)));

@@ -5,6 +5,7 @@ import { apiErrorMessage, gisApi } from '../api'
 import type { LeafletMouseEvent } from 'leaflet'
 import L from 'leaflet'
 import { useBackendRefresh } from '../api/useBackendRefresh'
+import { reverseGeocode } from '../api/geocoding'
 
 function BoundsReporter({ onChange }: { onChange: (bounds: any) => void }) {
   const map = useMap()
@@ -97,11 +98,12 @@ function NearbyReports({ latitude, longitude, radiusKm }: { latitude: number | n
   </>
 }
 
-export function LocationPicker({ latitude, longitude, onSelect, onConfirm, radiusKm = 3, onRadiusChange, nearby = true }: {
+export function LocationPicker({ latitude, longitude, onSelect, onConfirm, onCurrentLocation, radiusKm = 3, onRadiusChange, nearby = true }: {
   latitude: number | null
   longitude: number | null
   onSelect: (latitude: number, longitude: number) => void
   onConfirm?: (latitude: number, longitude: number) => void
+  onCurrentLocation?: (latitude: number, longitude: number, address: string) => void
   radiusKm?: number
   onRadiusChange?: (radiusKm: number) => void
   nearby?: boolean
@@ -109,7 +111,14 @@ export function LocationPicker({ latitude, longitude, onSelect, onConfirm, radiu
   const [geoError, setGeoError] = useState('')
   const [geolocating, setGeolocating] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
+  const selectionVersion = useRef(0)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; selectionVersion.current += 1 }
+  }, [])
   const select = useCallback((lat: number, lng: number) => {
+    selectionVersion.current += 1
     setConfirmed(false)
     onSelect(Number(lat.toFixed(6)), Number(lng.toFixed(6)))
   }, [onSelect])
@@ -118,9 +127,22 @@ export function LocationPicker({ latitude, longitude, onSelect, onConfirm, radiu
     if (!navigator.geolocation) { setGeoError('Location is not available in this browser. Select a point on the map.'); return }
     setGeolocating(true)
     navigator.geolocation.getCurrentPosition((position) => {
-      select(position.coords.latitude, position.coords.longitude)
-      setGeolocating(false)
+      if (!mounted.current) return
+      const lat = Number(position.coords.latitude.toFixed(6))
+      const lng = Number(position.coords.longitude.toFixed(6))
+      select(lat, lng)
+      const requestVersion = selectionVersion.current
+      if (onCurrentLocation) {
+        void reverseGeocode(lat, lng).then((address) => {
+          if (!mounted.current || requestVersion !== selectionVersion.current) return
+          onCurrentLocation(lat, lng, address)
+          setGeoError('')
+        }).catch(() => {
+          if (mounted.current && requestVersion === selectionVersion.current) setGeoError('Your coordinates were detected, but a readable address could not be resolved. Enter the location manually.')
+        }).finally(() => { if (mounted.current && requestVersion === selectionVersion.current) setGeolocating(false) })
+      } else setGeolocating(false)
     }, (error) => {
+      if (!mounted.current) return
       setGeoError(error.code === error.PERMISSION_DENIED ? 'Location permission was denied. Select a point on the map or allow location access.'
         : error.code === error.TIMEOUT ? 'Location took too long. Try again or select a point on the map.' : 'Current location is unavailable. Select a point on the map.')
       setGeolocating(false)
@@ -150,6 +172,16 @@ export function LocationPicker({ latitude, longitude, onSelect, onConfirm, radiu
     <div className="location-picker-footer"><span>{latitude !== null && longitude !== null ? `Selected coordinates: ${latitude.toFixed(6)}, ${longitude.toFixed(6)}` : 'Select a point on the map or use GPS.'}</span>
       {latitude !== null && longitude !== null && <button type="button" className="button-primary" onClick={() => { setConfirmed(true); onConfirm?.(latitude, longitude) }}>{confirmed ? 'Location confirmed' : 'Confirm this location'}</button>}
     </div>
+  </div>
+}
+
+export function LocationPreview({ latitude, longitude }: { latitude: number; longitude: number }) {
+  return <div className="report-location-preview" aria-label={`Map showing report at ${latitude}, ${longitude}`}>
+    <MapContainer center={[latitude, longitude]} zoom={15} scrollWheelZoom={false} dragging={false} zoomControl={false} style={{ height: '100%', width: '100%' }}>
+      <MapResizeSync />
+      <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+      <Marker icon={selectedLocationIcon} position={[latitude, longitude]}><Popup>Reported location · {latitude.toFixed(6)}, {longitude.toFixed(6)}</Popup></Marker>
+    </MapContainer>
   </div>
 }
 

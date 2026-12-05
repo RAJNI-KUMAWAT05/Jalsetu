@@ -87,6 +87,7 @@ public final class Enums {
         INSPECTION_UPDATED,
         ACTION_UPDATED,
         ISSUE_RESOLVED,
+        RESOLUTION_REQUESTED,
         INSPECTION_REVIEW,
         ACTION_ASSIGNED,
         ACTION_REVIEW,
@@ -99,5 +100,9 @@ public final class Enums {
 
     public enum EntityType {
         REPORT, INSPECTION, CORRECTIVE_ACTION, CLEANUP
+    }
+
+    public enum EvidenceType {
+        REPORT, INSPECTION, CORRECTIVE_ACTION, RESOLUTION
     }
 }

@@ -22,13 +22,16 @@ public class FileController {
     private final ReportImageRepository imageRepository;
     private final SecurityUtils securityUtils;
     private final com.jalsetu.cleanup.CleanupEvidenceRepository cleanupEvidenceRepository;
+    private final com.jalsetu.inspection.InspectionRepository inspectionRepository;
 
     public FileController(FileStorageService fileStorageService, ReportImageRepository imageRepository,
-                          SecurityUtils securityUtils, com.jalsetu.cleanup.CleanupEvidenceRepository cleanupEvidenceRepository) {
+                          SecurityUtils securityUtils, com.jalsetu.cleanup.CleanupEvidenceRepository cleanupEvidenceRepository,
+                          com.jalsetu.inspection.InspectionRepository inspectionRepository) {
         this.fileStorageService = fileStorageService;
         this.imageRepository = imageRepository;
         this.securityUtils = securityUtils;
         this.cleanupEvidenceRepository = cleanupEvidenceRepository;
+        this.inspectionRepository = inspectionRepository;
     }
 
     @GetMapping("/{fileName:.+}")
@@ -41,11 +44,26 @@ public class FileController {
             Long currentUserId = securityUtils.getCurrentPrincipal().getId();
             boolean ownsReport = image != null && image.getReport() != null
                     && image.getReport().getReporter().getId().equals(currentUserId);
+            boolean ownsLinkedReport = image != null && image.getReport() == null
+                    && image.getInspection() != null && image.getInspection().getReport() != null
+                    && image.getInspection().getReport().getReporter().getId().equals(currentUserId)
+                    || image != null && image.getReport() == null && image.getCorrectiveAction() != null
+                    && image.getCorrectiveAction().getReport() != null
+                    && image.getCorrectiveAction().getReport().getReporter().getId().equals(currentUserId);
             boolean assignedInspection = image != null && securityUtils.hasRole(RoleName.FIELD_OFFICER)
                     && image.getInspection() != null
                     && image.getInspection().getAssignedOfficer().getId().equals(currentUserId);
+            var latestReportInspection = image != null && image.getReport() != null && image.getReport().getId() != null
+                    ? inspectionRepository.findFirstByReportIdOrderByCreatedAtDescIdDesc(image.getReport().getId())
+                    : java.util.Optional.<com.jalsetu.inspection.Inspection>empty();
+            boolean assignedLinkedReport = image != null && securityUtils.hasRole(RoleName.FIELD_OFFICER)
+                    && image.getReport() != null && image.getReport().getId() != null
+                    && latestReportInspection
+                    .map(i -> i.getAssignedOfficer() != null && i.getAssignedOfficer().getId().equals(currentUserId))
+                    .orElse(false);
             boolean assignedReport = image != null && securityUtils.hasRole(RoleName.FIELD_OFFICER)
                     && image.getReport() != null && image.getReport().getAssignedOfficer() != null
+                    && latestReportInspection.isEmpty()
                     && image.getReport().getAssignedOfficer().getId().equals(currentUserId);
             boolean assignedAction = image != null && securityUtils.hasRole(RoleName.FIELD_OFFICER)
                     && image.getCorrectiveAction() != null
@@ -54,7 +72,8 @@ public class FileController {
             boolean ownsCleanup = cleanup != null && cleanup.getContribution().getCitizen().getId().equals(currentUserId);
             boolean staffCleanup = cleanup != null && (securityUtils.hasRole(RoleName.FIELD_OFFICER)
                     || securityUtils.hasRole(RoleName.ADMIN));
-            if (!ownsReport && !assignedInspection && !assignedReport && !assignedAction && !ownsCleanup && !staffCleanup) {
+            if (!ownsReport && !ownsLinkedReport && !assignedInspection && !assignedLinkedReport
+                    && !assignedReport && !assignedAction && !ownsCleanup && !staffCleanup) {
                 throw new ForbiddenException("You do not have access to this evidence file");
             }
         }

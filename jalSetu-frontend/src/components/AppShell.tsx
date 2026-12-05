@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Activity, ArrowDownUp, Bell, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardCheck, Coins, Droplets, Gauge, Layers3, Leaf, LogOut, Map, Menu, Recycle, Search, Settings2, ShieldCheck, Sparkles, Users, Waves, X } from 'lucide-react'
 import { authApi, clearAuth, getStoredUser, isLoggedIn, notificationApi } from '../api'
+import { RouteErrorBoundary } from './RouteErrorBoundary'
 
 type RoleLabel = 'Authority' | 'Citizen' | 'Field officer'
 type NavItem = { label: string; path: string; icon: typeof Gauge; count?: string }
@@ -14,8 +15,10 @@ const navigation: Record<RoleLabel, NavItem[]> = {
     { label: 'AI hotspots', path: '/app/hotspots', icon: Sparkles },
     { label: 'Water quality', path: '/app/water-quality', icon: Droplets },
     { label: 'Inspections', path: '/app/inspections', icon: ShieldCheck },
+    { label: 'Resolution review', path: '/app/resolution-review', icon: CheckCircle2 },
     { label: 'Corrective actions', path: '/app/actions', icon: ArrowDownUp },
     { label: 'Analytics & impact', path: '/app/analytics', icon: Activity },
+    { label: 'Environmental Insights', path: '/app/insights', icon: Waves },
     { label: 'User management', path: '/app/users', icon: Users },
     { label: 'Cleanup verification', path: '/app/cleanup-review', icon: ShieldCheck },
   ],
@@ -33,6 +36,7 @@ const navigation: Record<RoleLabel, NavItem[]> = {
   'Field officer': [
     { label: 'Overview', path: '/app', icon: Gauge },
     { label: 'Assigned inspections', path: '/app/inspections', icon: ClipboardCheck },
+    { label: 'Environmental Insights', path: '/app/insights', icon: Waves },
     { label: 'Nearby reports', path: '/app/reports', icon: Map },
     { label: 'Cleanup verification', path: '/app/cleanup-review', icon: ShieldCheck },
     { label: 'Field map', path: '/app/map', icon: Map },
@@ -202,7 +206,7 @@ export function AppShell() {
             <button onClick={() => setSearchOpen(false)} aria-label="Close search"><X size={16} /></button>
           </div>
         )}
-        <Outlet />
+        <RouteErrorBoundary key={pathname}><Outlet /></RouteErrorBoundary>
       </main>
     </div>
   )

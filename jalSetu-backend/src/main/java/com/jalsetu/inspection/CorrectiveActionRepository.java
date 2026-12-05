@@ -14,6 +14,8 @@ import java.util.Collection;
 
 public interface CorrectiveActionRepository extends JpaRepository<CorrectiveAction, Long> {
     Optional<CorrectiveAction> findByActionCode(String actionCode);
+    List<CorrectiveAction> findByReportIdOrderByCreatedAtAsc(Long reportId);
+    List<CorrectiveAction> findByInspectionIdOrderByCreatedAtAsc(Long inspectionId);
 
     @Query("""
             SELECT ca FROM CorrectiveAction ca
@@ -23,9 +25,11 @@ public interface CorrectiveActionRepository extends JpaRepository<CorrectiveActi
             WHERE (:officerId IS NULL
                 OR ca.assignedOfficer.id = :officerId)
               AND (:status IS NULL OR ca.status = :status)
+              AND (:reportId IS NULL OR ca.report.id = :reportId)
             """)
     Page<CorrectiveAction> searchActions(@Param("officerId") Long officerId,
-                                         @Param("status") ActionStatus status, Pageable pageable);
+                                         @Param("status") ActionStatus status,
+                                         @Param("reportId") Long reportId, Pageable pageable);
 
     @Query("SELECT ca.status, COUNT(ca) FROM CorrectiveAction ca GROUP BY ca.status")
     List<Object[]> countGroupedByStatus();

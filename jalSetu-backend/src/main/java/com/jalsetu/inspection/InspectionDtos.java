@@ -41,6 +41,13 @@ public class InspectionDtos {
         private String findings;
         @Size(max = 2000)
         private String recommendedAction;
+        @Size(max = 5000)
+        private String additionalObservations;
+        private Severity observedSeverity;
+        private Instant inspectionAt;
+        private Boolean correctiveActionRequired;
+        @Size(max = 5000)
+        private String resolutionJustification;
         @Size(max = 2000)
         private String reviewNotes;
         private Double latitude;
@@ -71,6 +78,25 @@ public class InspectionDtos {
         private Double latitude;
         private Double longitude;
         private Instant completedAt;
+        private Instant startedAt;
+        private Instant findingsSubmittedAt;
+        private Instant inspectionAt;
+        private String observedSeverity;
+        private String additionalObservations;
+        private Boolean correctiveActionRequired;
+        private String resolutionJustification;
+        private String reportCategory;
+        private String reportDescription;
+        private String reportSeverity;
+        private String reportStatus;
+        private Instant resolutionRequestedAt;
+        private String resolutionReviewStatus;
+        private String resolutionReviewNotes;
+        private Instant resolvedAt;
+        private String reportLocationText;
+        private Double reportLatitude;
+        private Double reportLongitude;
+        private Instant assignmentDate;
         private Instant approvedAt;
         private Instant closedAt;
         private Instant createdAt;
@@ -100,6 +126,25 @@ public class InspectionDtos {
                     .latitude(i.getLatitude())
                     .longitude(i.getLongitude())
                     .completedAt(i.getCompletedAt())
+                    .startedAt(i.getStartedAt())
+                    .findingsSubmittedAt(i.getFindingsSubmittedAt())
+                    .inspectionAt(i.getInspectionAt())
+                    .observedSeverity(i.getObservedSeverity() != null ? i.getObservedSeverity().name() : null)
+                    .additionalObservations(i.getAdditionalObservations())
+                    .correctiveActionRequired(i.getCorrectiveActionRequired())
+                    .resolutionJustification(i.getResolutionJustification())
+                    .reportCategory(i.getReport() != null ? i.getReport().getCategory().name() : null)
+                    .reportDescription(i.getReport() != null ? i.getReport().getDescription() : null)
+                    .reportSeverity(i.getReport() != null ? i.getReport().getSeverity().name() : null)
+                    .reportStatus(i.getReport() != null ? i.getReport().getStatus().name() : null)
+                    .resolutionRequestedAt(i.getReport() != null ? i.getReport().getResolutionRequestedAt() : null)
+                    .resolutionReviewStatus(i.getReport() != null ? i.getReport().getResolutionReviewStatus() : null)
+                    .resolutionReviewNotes(i.getReport() != null ? i.getReport().getResolutionReviewNotes() : null)
+                    .resolvedAt(i.getReport() != null ? i.getReport().getResolvedAt() : null)
+                    .reportLocationText(i.getReport() != null ? i.getReport().getLocationText() : null)
+                    .reportLatitude(i.getReport() != null ? i.getReport().getLatitude() : null)
+                    .reportLongitude(i.getReport() != null ? i.getReport().getLongitude() : null)
+                    .assignmentDate(i.getCreatedAt())
                     .approvedAt(i.getApprovedAt())
                     .closedAt(i.getClosedAt())
                     .createdAt(i.getCreatedAt())
@@ -137,6 +182,7 @@ public class InspectionDtos {
         private String completionNotes;
         @Size(max = 2000)
         private String reviewNotes;
+        private Boolean workLocationConfirmed;
     }
 
     @Data @Builder @NoArgsConstructor @AllArgsConstructor
@@ -163,6 +209,7 @@ public class InspectionDtos {
         private Instant extensionRequestedDueDate;
         private String extensionRequestNotes;
         private String reviewNotes;
+        private Boolean workLocationConfirmed;
         private Instant createdAt;
         private Instant updatedAt;
 
@@ -190,6 +237,7 @@ public class InspectionDtos {
                     .extensionRequestedDueDate(a.getExtensionRequestedDueDate())
                     .extensionRequestNotes(a.getExtensionRequestNotes())
                     .reviewNotes(a.getReviewNotes())
+                    .workLocationConfirmed(a.getWorkLocationConfirmed())
                     .createdAt(a.getCreatedAt())
                     .updatedAt(a.getUpdatedAt())
                     .build();

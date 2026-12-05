@@ -62,6 +62,21 @@ export const actionApi = {
   getEvidence(id: number) { return api.get(`/api/actions/${id}/evidence`) },
 }
 
+export const reportResolutionApi = {
+  request(id: number, resolutionSummary: string) {
+    return api.post(`/api/reports/${id}/resolution-request`, { resolutionSummary })
+  },
+  uploadEvidence(id: number, formData: FormData, config?: any) {
+    return api.post(`/api/reports/${id}/resolution-evidence`, formData, config)
+  },
+  approve(id: number, resolutionSummary: string) {
+    return api.post(`/api/reports/${id}/resolve`, { resolutionSummary })
+  },
+  reject(id: number, reviewNotes: string) {
+    return api.post(`/api/reports/${id}/resolution-reject`, { reviewNotes })
+  },
+}
+
 export const notificationApi = {
   list(params?: Record<string, any>) { return api.get('/api/notifications', { params }) },
   unreadCount() { return api.get('/api/notifications/unread-count') },

@@ -5,6 +5,7 @@ import com.jalsetu.common.Enums.*;
 import com.jalsetu.common.PageResponse;
 import com.jalsetu.inspection.InspectionDtos.*;
 import com.jalsetu.report.ReportDtos.ImageResponse;
+import com.jalsetu.report.ReportDtos.StatusHistoryResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -37,16 +38,24 @@ public class InspectionController {
     @PreAuthorize("hasAnyRole('ADMIN', 'FIELD_OFFICER')")
     public ResponseEntity<ApiResponse<PageResponse<InspectionResponse>>> list(
             @RequestParam(required = false) InspectionStatus status,
+            @RequestParam(required = false) Long reportId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
-        PageRequest pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
-        return ResponseEntity.ok(ApiResponse.ok(inspectionService.listInspections(status, pageable)));
+        if (page < 0 || size < 1) throw new com.jalsetu.common.BadRequestException("Page must be non-negative and size positive");
+        PageRequest pageable = PageRequest.of(page, Math.min(size, 100), Sort.by(Sort.Direction.DESC, "createdAt"));
+        return ResponseEntity.ok(ApiResponse.ok(inspectionService.listInspections(status, reportId, pageable)));
     }
 
     @GetMapping("/{id}")
     @PreAuthorize("hasAnyRole('ADMIN', 'FIELD_OFFICER')")
     public ResponseEntity<ApiResponse<InspectionResponse>> getById(@PathVariable Long id) {
         return ResponseEntity.ok(ApiResponse.ok(inspectionService.getInspection(id)));
+    }
+
+    @GetMapping("/{id}/history")
+    @PreAuthorize("hasAnyRole('ADMIN', 'FIELD_OFFICER')")
+    public ResponseEntity<ApiResponse<List<StatusHistoryResponse>>> getHistory(@PathVariable Long id) {
+        return ResponseEntity.ok(ApiResponse.ok(inspectionService.getInspectionHistory(id)));
     }
 
     @PatchMapping("/{id}")

@@ -68,4 +68,21 @@ public class PollutionReport extends AuditEntity {
     @Column(name = "is_illustrative", nullable = false)
     @Builder.Default
     private Boolean isIllustrative = false;
+
+    @Column(name = "resolution_summary", columnDefinition = "TEXT")
+    private String resolutionSummary;
+    @Column(name = "resolution_requested_at")
+    private java.time.Instant resolutionRequestedAt;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "resolution_requested_by_id")
+    private User resolutionRequestedBy;
+    @Column(name = "resolution_review_status", length = 30)
+    private String resolutionReviewStatus;
+    @Column(name = "resolution_review_notes", columnDefinition = "TEXT")
+    private String resolutionReviewNotes;
+    @Column(name = "resolved_at")
+    private java.time.Instant resolvedAt;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "resolved_by_id")
+    private User resolvedBy;
 }

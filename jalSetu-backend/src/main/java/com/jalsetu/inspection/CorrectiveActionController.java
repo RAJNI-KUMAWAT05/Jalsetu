@@ -36,10 +36,11 @@ public class CorrectiveActionController {
     @PreAuthorize("hasAnyRole('ADMIN', 'FIELD_OFFICER')")
     public ResponseEntity<ApiResponse<PageResponse<ActionResponse>>> list(
             @RequestParam(required = false) ActionStatus status,
+            @RequestParam(required = false) Long reportId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
         PageRequest pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
-        return ResponseEntity.ok(ApiResponse.ok(inspectionService.listActions(status, pageable)));
+        return ResponseEntity.ok(ApiResponse.ok(inspectionService.listActions(status, reportId, pageable)));
     }
 
     @GetMapping("/{id}")

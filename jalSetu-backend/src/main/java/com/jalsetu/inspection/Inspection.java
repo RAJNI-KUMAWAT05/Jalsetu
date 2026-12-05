@@ -4,6 +4,7 @@ import com.jalsetu.auth.User;
 import com.jalsetu.common.AuditEntity;
 import com.jalsetu.common.Enums.InspectionStatus;
 import com.jalsetu.common.Enums.Priority;
+import com.jalsetu.common.Enums.Severity;
 import com.jalsetu.report.PollutionReport;
 import com.jalsetu.waterbody.WaterBody;
 import jakarta.persistence.*;
@@ -84,4 +85,20 @@ public class Inspection extends AuditEntity {
 
     @Column(name = "completed_at")
     private Instant completedAt;
+
+    @Column(name = "started_at")
+    private Instant startedAt;
+    @Column(name = "findings_submitted_at")
+    private Instant findingsSubmittedAt;
+    @Column(name = "inspection_at")
+    private Instant inspectionAt;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "observed_severity", length = 20)
+    private Severity observedSeverity;
+    @Column(name = "additional_observations", columnDefinition = "TEXT")
+    private String additionalObservations;
+    @Column(name = "corrective_action_required")
+    private Boolean correctiveActionRequired;
+    @Column(name = "resolution_justification", columnDefinition = "TEXT")
+    private String resolutionJustification;
 }

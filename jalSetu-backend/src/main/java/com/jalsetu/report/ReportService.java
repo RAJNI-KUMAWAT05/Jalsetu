@@ -10,6 +10,11 @@ import com.jalsetu.common.PageResponse;
 import com.jalsetu.common.ResourceNotFoundException;
 import com.jalsetu.notification.NotificationService;
 import com.jalsetu.hotspot.HotspotScoringService;
+import com.jalsetu.inspection.CorrectiveAction;
+import com.jalsetu.inspection.CorrectiveActionRepository;
+import com.jalsetu.inspection.Inspection;
+import com.jalsetu.inspection.InspectionRepository;
+import com.jalsetu.common.ConflictException;
 import com.jalsetu.report.ReportDtos.*;
 import com.jalsetu.waterbody.WaterBody;
 import com.jalsetu.waterbody.WaterBodyRepository;
@@ -23,6 +28,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Instant;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -40,6 +49,8 @@ public class ReportService {
     private final FileStorageService fileStorageService;
     private final NotificationService notificationService;
     private final HotspotScoringService hotspotScoringService;
+    private final InspectionRepository inspectionRepository;
+    private final CorrectiveActionRepository actionRepository;
 
     @Transactional
     public ReportResponse createReport(CreateReportRequest request, List<MultipartFile> images) {
@@ -176,10 +187,14 @@ public class ReportService {
             if (toDate != null) predicates.add(cb.lessThanOrEqualTo(root.<Instant>get("createdAt"), toDate));
             if (cleanSearch != null) {
                 String pattern = "%" + cleanSearch.toLowerCase() + "%";
-                predicates.add(cb.or(
+                List<jakarta.persistence.criteria.Predicate> searchPredicates = new ArrayList<>(List.of(
                         cb.like(cb.lower(root.get("reportCode")), pattern),
                         cb.like(cb.lower(root.get("locationText")), pattern),
                         cb.like(cb.lower(root.get("description")), pattern)));
+                try {
+                    searchPredicates.add(cb.equal(root.get("id"), Long.parseLong(cleanSearch)));
+                } catch (NumberFormatException ignored) { /* Search text is not a numeric report ID. */ }
+                predicates.add(cb.or(searchPredicates.toArray(jakarta.persistence.criteria.Predicate[]::new)));
             }
             return cb.and(predicates.toArray(jakarta.persistence.criteria.Predicate[]::new));
         };
@@ -194,14 +209,12 @@ public class ReportService {
                 .orElseThrow(() -> new ResourceNotFoundException("Report not found"));
 
         User currentUser = securityUtils.getCurrentUser();
-        if (securityUtils.hasRole(RoleName.FIELD_OFFICER)
-                && (report.getAssignedOfficer() == null
-                || !report.getAssignedOfficer().getId().equals(currentUser.getId()))) {
-            throw new ForbiddenException("You can only update reports assigned to you");
-        }
         assertOfficerReportAccess(report);
         ReportStatus oldStatus = report.getStatus();
         ReportStatus newStatus = request.getStatus();
+        if (newStatus == ReportStatus.RESOLVED) {
+            throw new BadRequestException("Use the resolution approval workflow to resolve a pollution issue");
+        }
         boolean assignmentOnly = securityUtils.hasRole(RoleName.ADMIN)
                 && oldStatus == ReportStatus.INSPECTION_ASSIGNED
                 && newStatus == oldStatus
@@ -294,6 +307,194 @@ public class ReportService {
         return ReportResponse.from(report, imgs);
     }
 
+    @Transactional
+    public ReportResponse requestResolution(Long reportId, ResolutionRequest request) {
+        if (!securityUtils.hasRole(RoleName.FIELD_OFFICER))
+            throw new ForbiddenException("Only the assigned Field Officer may submit a resolution recommendation");
+        PollutionReport report = reportRepository.findByIdForUpdate(reportId)
+                .orElseThrow(() -> new ResourceNotFoundException("Report not found"));
+        User officer = securityUtils.getCurrentUser();
+        assertOfficerReportAccess(report);
+        if (report.getStatus() != ReportStatus.ACTION_IN_PROGRESS)
+            throw new ConflictException("The report must be in field work before requesting resolution");
+        if (report.getResolvedAt() != null)
+            throw new ConflictException("This issue has already been resolved");
+
+        Inspection inspection = inspectionRepository.findFirstByReportIdOrderByCreatedAtDescIdDesc(reportId)
+                .filter(i -> i.getAssignedOfficer() != null && i.getAssignedOfficer().getId().equals(officer.getId()))
+                .orElseThrow(() -> new ForbiddenException("The latest inspection for this report is not assigned to you"));
+        if (inspection.getFindings() == null || inspection.getFindings().isBlank())
+            throw new BadRequestException("Save inspection findings before requesting issue resolution");
+        if (inspection.getStatus() != com.jalsetu.common.Enums.InspectionStatus.APPROVED
+                && inspection.getStatus() != com.jalsetu.common.Enums.InspectionStatus.CLOSED)
+            throw new ConflictException("Inspection findings must be approved by Admin before requesting resolution");
+        if ("REQUESTED".equals(report.getResolutionReviewStatus()))
+            throw new ConflictException("A resolution request is already awaiting Admin review");
+        if ("APPROVED".equals(report.getResolutionReviewStatus()) || report.getResolvedAt() != null)
+            throw new ConflictException("This issue has already been resolved");
+        if (imageRepository.findByInspectionId(inspection.getId()).isEmpty())
+            throw new BadRequestException("Inspection evidence is required before requesting issue resolution");
+        if (imageRepository.findByReportIdAndEvidenceType(reportId, EvidenceType.RESOLUTION).isEmpty())
+            throw new BadRequestException("Upload at least one completion photo as resolution evidence before requesting review");
+
+        List<CorrectiveAction> actions = actionRepository.findByReportIdOrderByCreatedAtAsc(reportId);
+        if (Boolean.TRUE.equals(inspection.getCorrectiveActionRequired())) {
+            if (actions.isEmpty()) throw new BadRequestException("A required corrective action has not been created");
+            for (CorrectiveAction action : actions) {
+                if (action.getStatus() != ActionStatus.APPROVED)
+                    throw new ConflictException("All corrective actions must be completed and approved before issue resolution");
+                if (imageRepository.findByCorrectiveActionId(action.getId()).isEmpty())
+                    throw new BadRequestException("Approved corrective action is missing completion evidence");
+            }
+        } else if (inspection.getCorrectiveActionRequired() == null
+                || inspection.getResolutionJustification() == null || inspection.getResolutionJustification().isBlank()) {
+            throw new BadRequestException("Record whether corrective action is needed and provide a written justification");
+        }
+
+        report.setResolutionSummary(request.getResolutionSummary().trim());
+        if (report.getAssignedOfficer() == null || !report.getAssignedOfficer().getId().equals(officer.getId())) {
+            report.setAssignedOfficer(officer);
+        }
+        report.setResolutionRequestedAt(Instant.now());
+        report.setResolutionRequestedBy(officer);
+        report.setResolutionReviewStatus("REQUESTED");
+        report.setResolutionReviewNotes(null);
+        reportRepository.save(report);
+        recordStatusChange(EntityType.REPORT, report.getId(), report.getStatus().name(), report.getStatus().name(), officer,
+                "Resolution requested: " + request.getResolutionSummary().trim());
+        notificationService.notifyAdmins("Issue resolution requested", report.getReportCode()
+                        + " has been submitted for final resolution approval.",
+                NotificationType.RESOLUTION_REQUESTED, "REPORT", report.getId());
+        return ReportResponse.from(report, imageRepository.findByReportId(report.getId()));
+    }
+
+    @Transactional
+    public List<ImageResponse> uploadResolutionEvidence(Long reportId, List<MultipartFile> files) {
+        if (files == null || files.isEmpty() || files.size() > 5)
+            throw new BadRequestException("Attach between one and five completion photos");
+        PollutionReport report = reportRepository.findById(reportId)
+                .orElseThrow(() -> new ResourceNotFoundException("Report not found"));
+        User officer = securityUtils.getCurrentUser();
+        assertOfficerReportAccess(report);
+        if (report.getStatus() != ReportStatus.ACTION_IN_PROGRESS || report.getResolvedAt() != null)
+            throw new ConflictException("Resolution evidence can only be uploaded for an active unresolved report");
+        Inspection latestInspection = inspectionRepository.findFirstByReportIdOrderByCreatedAtDescIdDesc(reportId)
+                .filter(i -> i.getAssignedOfficer() != null && i.getAssignedOfficer().getId().equals(officer.getId()))
+                .orElseThrow(() -> new ForbiddenException("The latest inspection for this report is not assigned to you"));
+        if (latestInspection.getStatus() != com.jalsetu.common.Enums.InspectionStatus.APPROVED
+                && latestInspection.getStatus() != com.jalsetu.common.Enums.InspectionStatus.CLOSED) {
+            throw new ConflictException("Inspection findings must be approved before uploading resolution evidence");
+        }
+        if ("REQUESTED".equals(report.getResolutionReviewStatus()) || "APPROVED".equals(report.getResolutionReviewStatus()))
+            throw new ConflictException("Resolution evidence cannot be changed while review is pending or after approval");
+        List<ReportImage> existing = imageRepository.findByReportIdAndEvidenceType(reportId, EvidenceType.RESOLUTION);
+        int newUploads = 0;
+        List<ImageResponse> saved = new ArrayList<>();
+        for (MultipartFile file : files) {
+            String sha256;
+            try {
+                sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(file.getBytes()));
+            } catch (java.io.IOException | NoSuchAlgorithmException e) {
+                throw new BadRequestException("Could not read completion evidence");
+            }
+            var duplicate = imageRepository.findByReportIdAndEvidenceTypeAndSha256(reportId, EvidenceType.RESOLUTION, sha256);
+            if (duplicate.isPresent()) {
+                saved.add(ImageResponse.from(duplicate.get()));
+                continue;
+            }
+            if (existing.size() + newUploads >= 5) throw new BadRequestException("Attach no more than five completion photos");
+            FileStorageService.StoredFile stored = fileStorageService.storeImage(file);
+            ReportImage image = ReportImage.builder().report(report).evidenceType(EvidenceType.RESOLUTION)
+                    .fileName(stored.fileName()).originalFileName(stored.originalFileName())
+                    .contentType(stored.contentType()).fileSize(stored.fileSize()).storagePath(stored.storagePath())
+                    .uploadedBy(officer).sha256(sha256).build();
+            saved.add(ImageResponse.from(imageRepository.save(image)));
+            newUploads++;
+        }
+        return saved;
+    }
+
+    @Transactional
+    public ReportResponse approveResolution(Long reportId, ResolutionRequest request) {
+        if (!securityUtils.hasRole(RoleName.ADMIN))
+            throw new ForbiddenException("Only an administrator may approve final issue resolution");
+        PollutionReport report = reportRepository.findByIdForUpdate(reportId)
+                .orElseThrow(() -> new ResourceNotFoundException("Report not found"));
+        if (report.getStatus() != ReportStatus.ACTION_IN_PROGRESS)
+            throw new ConflictException("Only an active field-work report can be resolved");
+        if (report.getResolvedAt() != null) throw new ConflictException("This issue has already been resolved");
+        if (report.getResolutionRequestedAt() == null || report.getResolutionSummary() == null
+                || report.getResolutionSummary().isBlank())
+            throw new BadRequestException("The assigned Field Officer must submit a resolution recommendation first");
+        if (!"REQUESTED".equals(report.getResolutionReviewStatus()))
+            throw new ConflictException("There is no pending resolution request to approve");
+        if (imageRepository.findByReportIdAndEvidenceType(reportId, EvidenceType.RESOLUTION).isEmpty())
+            throw new BadRequestException("Resolution evidence is required before approval");
+
+        Long requestingOfficerId = report.getResolutionRequestedBy() == null ? null : report.getResolutionRequestedBy().getId();
+        Inspection inspection = inspectionRepository.findFirstByReportIdOrderByCreatedAtDescIdDesc(reportId)
+                .filter(i -> i.getAssignedOfficer() != null && i.getAssignedOfficer().getId().equals(requestingOfficerId))
+                .orElseThrow(() -> new BadRequestException("The resolution requester does not match the latest assigned inspection"));
+        if (inspection.getStatus() != com.jalsetu.common.Enums.InspectionStatus.APPROVED
+                && inspection.getStatus() != com.jalsetu.common.Enums.InspectionStatus.CLOSED)
+            throw new ConflictException("Inspection findings must be approved before final resolution approval");
+        if (Boolean.TRUE.equals(inspection.getCorrectiveActionRequired())) {
+            List<CorrectiveAction> actions = actionRepository.findByReportIdOrderByCreatedAtAsc(reportId);
+            if (actions.isEmpty() || actions.stream().anyMatch(a -> a.getStatus() != ActionStatus.APPROVED
+                    || imageRepository.findByCorrectiveActionId(a.getId()).isEmpty()))
+                throw new ConflictException("Required corrective actions and evidence are not fully approved");
+        } else if (!Boolean.FALSE.equals(inspection.getCorrectiveActionRequired())
+                || inspection.getResolutionJustification() == null || inspection.getResolutionJustification().isBlank()) {
+            throw new BadRequestException("Inspection must record why corrective action was unnecessary");
+        }
+        if (imageRepository.findByInspectionId(inspection.getId()).isEmpty())
+            throw new BadRequestException("Inspection evidence is required for final resolution");
+
+        User admin = securityUtils.getCurrentUser();
+        ReportStatus old = report.getStatus();
+        report.setStatus(ReportStatus.RESOLVED);
+        report.setResolutionSummary(request.getResolutionSummary().trim());
+        report.setResolutionReviewStatus("APPROVED");
+        report.setResolvedAt(Instant.now());
+        report.setResolvedBy(admin);
+        report = reportRepository.save(report);
+        recordStatusChange(EntityType.REPORT, report.getId(), old.name(), ReportStatus.RESOLVED.name(), admin,
+                "Issue resolution approved. " + report.getResolutionSummary());
+        notificationService.notifyUser(report.getReporter(), "Issue resolved",
+                "The issue in your report " + report.getReportCode() + " has been resolved. " + report.getResolutionSummary(),
+                NotificationType.ISSUE_RESOLVED, "REPORT", report.getId());
+        notificationService.notifyUser(report.getAssignedOfficer(), "Issue resolution approved",
+                "Final resolution for " + report.getReportCode() + " was approved.",
+                NotificationType.ISSUE_RESOLVED, "REPORT", report.getId());
+        notificationService.notifyAdmins("Issue marked resolved", report.getReportCode() + " was resolved by "
+                        + admin.getFullName() + ".",
+                NotificationType.ISSUE_RESOLVED, "REPORT", report.getId());
+        if (report.getWaterBody() != null) hotspotScoringService.recalculateWaterBody(report.getWaterBody().getId());
+        return ReportResponse.from(report, imageRepository.findByReportId(report.getId()));
+    }
+
+    @Transactional
+    public ReportResponse rejectResolution(Long reportId, ResolutionReviewRequest request) {
+        if (!securityUtils.hasRole(RoleName.ADMIN))
+            throw new ForbiddenException("Only an administrator may review issue resolution requests");
+        PollutionReport report = reportRepository.findByIdForUpdate(reportId)
+                .orElseThrow(() -> new ResourceNotFoundException("Report not found"));
+        if (report.getStatus() != ReportStatus.ACTION_IN_PROGRESS || report.getResolvedAt() != null)
+            throw new ConflictException("Only an active unresolved field-work report can be reviewed");
+        if (!"REQUESTED".equals(report.getResolutionReviewStatus()))
+            throw new ConflictException("There is no pending resolution request to return");
+        report.setResolutionReviewStatus("REJECTED");
+        report.setResolutionReviewNotes(request.getReviewNotes().trim());
+        reportRepository.save(report);
+        User admin = securityUtils.getCurrentUser();
+        recordStatusChange(EntityType.REPORT, report.getId(), report.getStatus().name(), report.getStatus().name(), admin,
+                "Resolution returned for follow-up: " + request.getReviewNotes().trim());
+        notificationService.notifyUser(report.getAssignedOfficer(), "Resolution needs follow-up",
+                "Admin returned the resolution request for " + report.getReportCode() + ": " + request.getReviewNotes().trim(),
+                NotificationType.ACTION_REVIEW, "REPORT", report.getId());
+        return ReportResponse.from(report, imageRepository.findByReportId(report.getId()));
+    }
+
     @Transactional(readOnly = true)
     public List<StatusHistoryResponse> getReportHistory(Long reportId) {
         PollutionReport report = reportRepository.findById(reportId)
@@ -336,9 +537,18 @@ public class ReportService {
     }
 
     private void assertOfficerReportAccess(PollutionReport report) {
-        if (securityUtils.hasRole(RoleName.FIELD_OFFICER)
-                && (report.getAssignedOfficer() == null
-                || !report.getAssignedOfficer().getId().equals(securityUtils.getCurrentPrincipal().getId()))) {
+        if (!securityUtils.hasRole(RoleName.FIELD_OFFICER)) return;
+        Long officerId = securityUtils.getCurrentPrincipal().getId();
+        var latestInspection = report.getId() == null ? java.util.Optional.<Inspection>empty()
+                : inspectionRepository.findFirstByReportIdOrderByCreatedAtDescIdDesc(report.getId());
+        if (latestInspection.isPresent()) {
+            if (latestInspection.get().getAssignedOfficer() == null
+                    || !latestInspection.get().getAssignedOfficer().getId().equals(officerId)) {
+                throw new ForbiddenException("You can only access reports assigned to you");
+            }
+            return;
+        }
+        if (report.getAssignedOfficer() == null || !report.getAssignedOfficer().getId().equals(officerId)) {
             throw new ForbiddenException("You can only access reports assigned to you");
         }
     }
